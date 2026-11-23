@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { admissionKeys, cacheExpiry } from "../src/policy";
+import { admissionKeys } from "../src/policy";
 import { HealthStore } from "../src/health-store";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -21,7 +21,7 @@ type Routing = { accounts: string[]; candidates: Array<{ provider: string; accou
 /** Synthetic env name for a test account; keys are set by each test and never printed. */
 const accountEnv = (id: string) => `NATIVE_ROUTER_TEST_KEY_${id.replace(/-/g, "_").toUpperCase()}`;
 type Outcome = "ok" | "quota" | "transient" | "stream-ended" | "partial" | "abort" | "tool" | "bad" | 401 | 403 | 429;
-async function host(outcomes: Outcome[], opts: { reasoning?: boolean; candidateThinking?: "off" | "low" | "medium" | "high"; retry?: boolean; flush?: "failed" | "absent"; maxRecoveries?: number; maxTransitions?: number; smaller?: number; manager?: SessionManager; packaged?: boolean; unauthedFirst?: boolean; ttl?: number; startTime?: number; clock?: { value: number }; accounts?: boolean; providerKeys?: boolean; healthPath?: string; decisionLogPath?: string; heldProbe?: boolean; routing?: Routing; runtimeKeys?: "absent" | "inert"; wide?: boolean; contextWindow?: number; maxTokens?: number; strategy?: "prefer-b" | "session-order" | "missing"; configDisabled?: string; schedule?: Schedule; tracker?: Runner } = {}) {
+async function host(outcomes: Outcome[], opts: { reasoning?: boolean; candidateThinking?: "off" | "low" | "medium" | "high"; retry?: boolean; flush?: "failed" | "absent"; maxRecoveries?: number; maxTransitions?: number; smaller?: number; manager?: SessionManager; packaged?: boolean; unauthedFirst?: boolean; startTime?: number; clock?: { value: number }; accounts?: boolean; providerKeys?: boolean; healthPath?: string; decisionLogPath?: string; heldProbe?: boolean; routing?: Routing; runtimeKeys?: "absent" | "inert"; wide?: boolean; contextWindow?: number; maxTokens?: number; strategy?: "prefer-b" | "session-order" | "missing"; configDisabled?: string; providerDisabled?: string; accountDisabled?: string; schedule?: Schedule; tracker?: Runner } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "native-router-"));
   const settings = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: opts.retry ?? false, maxRetries: 3, baseDelayMs: 1 }, cacheWarming: "off" });
   const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null, refreshOnCreate: false });
@@ -71,7 +71,7 @@ async function host(outcomes: Outcome[], opts: { reasoning?: boolean; candidateT
   }
   const routed = opts.routing;
   // Shared provider settings: one key per provider, or named accounts when the host routes several keys.
-  const sharedProviders: Record<string, { apiKeyEnv?: string; accounts?: Record<string, { apiKeyEnv: string }> }> = {};
+  const sharedProviders: Record<string, { apiKeyEnv?: string; disabled?: boolean; accounts?: Record<string, { apiKeyEnv: string; disabled?: boolean }> }> = {};
   if (opts.providerKeys) for (const provider of ["fake-a", "fake-b", "fake-c"]) sharedProviders[provider] = { apiKeyEnv: accountEnv(provider) };
   if (routed) for (const id of routed.accounts) {
     const provider = routed.candidates.find(c => c.account === id)!.provider;
@@ -79,6 +79,8 @@ async function host(outcomes: Outcome[], opts: { reasoning?: boolean; candidateT
   }
   else if (opts.accounts) for (const provider of ["fake-a", "fake-b", "fake-c"]) sharedProviders[provider] = { accounts: { [`acct-${provider}`]: { apiKeyEnv: `NATIVE_ROUTER_TEST_KEY_${provider.replace("-", "_").toUpperCase()}` } } };
   if (opts.tracker) sharedProviders["fake-a"] = { quota: { source: "codexbar", provider: "fake-a", enforce: true } } as never;
+  if (opts.providerDisabled) sharedProviders[opts.providerDisabled] = { ...sharedProviders[opts.providerDisabled], disabled: true };
+  if (opts.accountDisabled) for (const provider of Object.values(sharedProviders)) if (provider.accounts?.[opts.accountDisabled]) provider.accounts[opts.accountDisabled].disabled = true;
   const healthPath = opts.healthPath ?? join(dir, "health.sqlite");
   if (opts.heldProbe) {
     const seeded = new HealthStore(healthPath, now);
@@ -94,7 +96,7 @@ async function host(outcomes: Outcome[], opts: { reasoning?: boolean; candidateT
     if (JSON.stringify(context.route.configuredOrder) !== JSON.stringify(expected) || JSON.stringify(context.targets.map(t => t.targetId)) !== JSON.stringify(expected) || context.eligibleTargetIds.includes("fake-a/model")) return { targetId: context.eligibleTargetIds[0], reason: "unexpected order or eligibility" };
     return { targetId: "fake-c/model", reason: "custom choice beats first candidate" };
   } };`);
-  const raw = { flushTimeoutMs: 10, providers: sharedProviders, routes: { worker: { ...(strategyPath ? { strategy: { module: strategyPath, options: {} } } : {}), candidates: routed ? routed.candidates.map(c => ({ provider: c.provider, id: "model", thinkingLevel: opts.candidateThinking ?? "off", ...(opts.ttl ? { cacheTtlMs: opts.ttl } : {}), ...(c.account ? { account: c.account } : {}) })) : ["fake-a", "fake-b", "fake-c"].map(provider => ({ provider, id: "model", thinkingLevel: opts.candidateThinking ?? "off", ...(opts.ttl ? { cacheTtlMs: opts.ttl } : {}), ...(opts.accounts ? { account: `acct-${provider}` } : {}), ...(opts.configDisabled === provider ? { disabled: true } : {}) })), maxRecoveries: opts.maxRecoveries ?? 2, maxTransitions: opts.maxTransitions ?? 3 } } };
+  const raw = { transitionTimeoutMs: 10, providers: sharedProviders, routes: { worker: { ...(strategyPath ? { strategy: { module: strategyPath, options: {} } } : {}), candidates: routed ? routed.candidates.map(c => ({ provider: c.provider, id: "model", thinkingLevel: opts.candidateThinking ?? "off", ...(c.account ? { account: c.account } : {}) })) : ["fake-a", "fake-b", "fake-c"].map(provider => ({ provider, id: "model", thinkingLevel: opts.candidateThinking ?? "off", ...(opts.accounts ? { account: `acct-${provider}` } : {}), ...(opts.configDisabled === provider ? { disabled: true } : {}) })), maxRecoveries: opts.maxRecoveries ?? 2, maxTransitions: opts.maxTransitions ?? 3 } } };
   const config = parseConfig(raw);
   const decisionLogPath = opts.decisionLogPath ?? join(dir, "decisions.jsonl");
   runtime.registerVirtualModel({ provider: "route", id: "worker", name: "placeholder", route: () => { throw new Error("Adapter not installed"); } });
@@ -133,7 +135,9 @@ async function host(outcomes: Outcome[], opts: { reasoning?: boolean; candidateT
         return materialized ? { messages: [...event.messages, { role: "user", content: "MATERIALIZED DROP RESULT", timestamp: 1 }] } : undefined;
       });
       if (!opts.packaged) installRouter(instrumented, config, { now, healthPath, decisionLogPath, schedule: opts.schedule, quotaRunner: opts.tracker });
-      pi.events.on("native-router:transition", () => order.push("transition"));
+      // Magic Context resolves the model each request actually runs on and re-renders on its own
+      // model-change signal, so a physical change — not a router-issued flush — materialises here.
+      pi.events.on("native-router:transition", () => { order.push("transition"); pending = true; });
     }],
   });
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -159,7 +163,7 @@ test("post-settlement custom continuation preserves completed tools after quota 
     expect(h.toolRuns).toBe(1);
     expect(h.session.messages.at(-1)).toMatchObject({ stopReason: "error" });
     h.clock.value += 5 * 60_000 + 1;
-    await h.session.sendCustomMessage({ customType: "native-router-resume", content: "Capacity restored. Continue the interrupted task from its existing state; do not repeat completed tools.", display: false }, { triggerTurn: true });
+    await h.session.sendCustomMessage({ customType: "native-router-resume", content: "continue", display: false }, { triggerTurn: true });
     expect(h.toolRuns).toBe(1);
     expect(h.session.messages.at(-1)).toMatchObject({ stopReason: "stop" });
     expect(h.dispatches.at(-1)?.context).toContain("tool finished");
@@ -210,18 +214,18 @@ test("initial selection skips an unconfigured native provider without flushing",
   finally { h.close(); }
 });
 
-test("native terminal recovery materializes flushed context before replacement, preserves physical accounting and stickiness", async () => {
+test("native terminal recovery materializes context on the model change before replacement, preserves physical accounting and stickiness", async () => {
   const h = await host(["quota", "ok", "ok"]);
   try {
     await h.session.prompt("hello");
     expect(h.dispatches.map(d => d.physical)).toEqual(["fake-a", "fake-b"]);
     expect(h.dispatches[1].context).toContain("MATERIALIZED DROP RESULT");
-    expect(h.order).toEqual(["context", "dispatch:fake-a", "flush", "transition", "context", "materialized", "dispatch:fake-b"]);
+    expect(h.order).toEqual(["context", "dispatch:fake-a", "transition", "context", "materialized", "dispatch:fake-b"]);
     expect(h.session.model?.provider).toBe("route");
     expect(h.session.messages.at(-1)).toMatchObject({ provider: "fake-b", model: "model" });
     await h.session.prompt("next");
     expect(h.dispatches.at(-1)?.physical).toBe("fake-b");
-    expect(h.order.filter(x => x === "flush")).toHaveLength(1);
+    expect(h.order.filter(x => x === "flush")).toHaveLength(0);
     expect(h.manager.getBranch().some(e => e.type === "context_edit" && e.replacement === null)).toBe(true);
   } finally { h.close(); }
 });
@@ -235,34 +239,14 @@ for (const status of [401, 403, 429] as const) test(`native HTTP ${status} recov
     expect(nativeRetries).toBe(status === 429 ? 1 : 0);
     expect(h.dispatches.map(d => d.physical)).toEqual(["fake-a", "fake-b"]);
     expect(h.dispatches[1].context).toContain("MATERIALIZED DROP RESULT");
-    expect(h.order.filter(x => x === "flush")).toHaveLength(1);
+    expect(h.order.filter(x => x === "flush")).toHaveLength(0);
     await h.session.prompt("after recovery");
     expect(h.dispatches.at(-1)?.physical).toBe("fake-b");
   } finally { h.close(); }
 });
 
-test("same-model TTL expiry flushes materialized context once and emits only estimated invalidation", async () => {
-  const h = await host(["ok", "ok"], { ttl: 100 });
-  const invalidations: unknown[] = [];
-  const transitions: unknown[] = [];
-  h.api.events.on("native-router:estimated-cache-invalidation", event => invalidations.push(event));
-  h.api.events.on("native-router:transition", event => transitions.push(event));
-  try {
-    await h.session.prompt("seed successful cache activity");
-    expect(h.manager.getBranch().some(e => e.type === "custom" && e.customType === "@vanillagreen/pi-native-router/cache-activity")).toBe(true);
-    h.clock.value += 100;
-    await h.session.prompt("expired but same sticky route");
-    expect(h.dispatches.map(d => d.physical)).toEqual(["fake-a", "fake-a"]);
-    expect(h.dispatches.at(-1)?.context).toContain("MATERIALIZED DROP RESULT");
-    expect(h.order.filter(x => x === "flush")).toHaveLength(1);
-    expect(transitions).toHaveLength(0);
-    expect(invalidations).toHaveLength(1);
-    expect(h.manager.getBranch().some(e => e.type === "custom" && e.customType === "@vanillagreen/pi-native-router/cache-activity" && (e.data as { consumedAt?: number }).consumedAt !== undefined)).toBe(true);
-  } finally { h.close(); }
-});
-
-test("cache policy ignores aborted, direct and failed activity and honors a persisted successful epoch", async () => {
-  const h = await host(["ok", "quota", "ok"], { ttl: 100 });
+test("cache activity ignores direct and failed requests, and stamps only a successful routed answer", async () => {
+  const h = await host(["ok", "quota", "ok"]);
   try {
     await h.session.prompt("successful activity");
     h.clock.value += 99;
@@ -277,43 +261,27 @@ test("cache policy ignores aborted, direct and failed activity and honors a pers
   } finally { h.close(); }
 });
 
-test("expiry and physical switch share one flush and only physical change increments transition", async () => {
-  const h = await host(["ok", "transient", "quota", "ok"], { ttl: 100, retry: true });
+test("a physical switch counts one transition and never flushes", async () => {
+  const h = await host(["ok", "transient", "quota", "ok"], { retry: true });
   const transitions: unknown[] = [];
-  const invalidations: unknown[] = [];
   h.api.events.on("native-router:transition", event => transitions.push(event));
-  h.api.events.on("native-router:estimated-cache-invalidation", event => invalidations.push(event));
   try {
     await h.session.prompt("seed activity");
     h.clock.value += 100;
     await h.session.prompt("expired then fallback");
     expect(h.dispatches.map(d => d.physical)).toEqual(["fake-a", "fake-a", "fake-a", "fake-b"]);
-    expect(h.order.filter(x => x === "flush")).toHaveLength(2);
+    expect(h.order.filter(x => x === "flush")).toHaveLength(0);
     expect(transitions).toHaveLength(1);
-    expect(invalidations).toHaveLength(1);
   } finally { h.close(); }
 });
 
-test("TTL flush failure does not dispatch or consume the expired epoch", async () => {
-  const h = await host(["ok", "ok"], { ttl: 100, flush: "failed" });
-  try {
-    await h.session.prompt("seed");
-    h.clock.value += 100;
-    await h.session.prompt("flush refused");
-    expect(h.dispatches).toHaveLength(1);
-    const entries = h.manager.getBranch().filter(e => e.type === "custom" && e.customType === "@vanillagreen/pi-native-router/cache-activity");
-    const last = entries.at(-1);
-    expect(last?.type === "custom" ? (last.data as { consumedAt?: number }).consumedAt : undefined).toBeUndefined();
-  } finally { h.close(); }
-});
-
-test("native retry stays once, then migrates and consumes flush flags in the retry context pass", async () => {
+test("native retry stays once, then migrates and materializes on the model change in the retry context pass", async () => {
   const h = await host(["transient", "transient", "ok"], { retry: true });
   try {
     await h.session.prompt("retry");
     expect(h.dispatches.map(d => d.physical)).toEqual(["fake-a", "fake-a", "fake-b"]);
     expect(h.dispatches[2].context).toContain("MATERIALIZED DROP RESULT");
-    expect(h.order.filter(x => x === "flush")).toHaveLength(1);
+    expect(h.order.filter(x => x === "flush")).toHaveLength(0);
   } finally { h.close(); }
 });
 
@@ -360,13 +328,13 @@ test("provider exhaustion and terminal recovery budget settle without loops", as
   }
 });
 
-for (const flush of ["failed", "absent"] as const) test(`flush ${flush} blocks replacement dispatch`, async () => {
+for (const flush of ["failed", "absent"] as const) test(`a ${flush} Magic Context flush cannot block failover, because a switch no longer flushes`, async () => {
   const h = await host(["quota", "ok"], { flush });
   try {
-    await h.session.prompt("flush failure");
-    expect(h.dispatches).toHaveLength(1);
-    expect(h.session.messages.at(-1)).toMatchObject({ stopReason: "error" });
-    expect(h.order).not.toContain("transition");
+    await h.session.prompt("failover without a flush");
+    expect(h.dispatches.map(d => d.physical)).toEqual(["fake-a", "fake-b"]);
+    expect(h.order).toContain("transition");
+    expect(h.order.filter(x => x === "flush")).toHaveLength(0);
   } finally { h.close(); }
 });
 
@@ -409,24 +377,6 @@ test("a candidate below the route's declared capacity is never selected", async 
   const h = await host(["quota", "ok"], { smaller: 100_000 });
   try { await h.session.prompt("tiny"); expect(h.dispatches.map(d => d.physical)).toEqual(["fake-a", "fake-c"]); }
   finally { h.close(); }
-});
-
-test("restored branch retains expired cache age and consumed epoch", async () => {
-  const first = await host(["ok"], { ttl: 100 });
-  try {
-    await first.session.prompt("successful activity");
-    first.clock.value += 100;
-    const restored = SessionManager.inMemory(first.manager.getHeader()!.cwd!, undefined, JSON.parse(JSON.stringify([first.manager.getHeader(), ...first.manager.getBranch()])));
-    const second = await host(["ok"], { manager: restored, ttl: 100, clock: first.clock });
-    try {
-      await second.session.prompt("restored expiry");
-      expect(second.order.filter(x => x === "flush")).toHaveLength(1);
-      const restoredAgain = SessionManager.inMemory(restored.getHeader()!.cwd!, undefined, JSON.parse(JSON.stringify([restored.getHeader(), ...restored.getBranch()])));
-      const third = await host(["ok"], { manager: restoredAgain, ttl: 100, clock: first.clock });
-      try { await third.session.prompt("consumed expiry stays consumed"); expect(third.order).not.toContain("flush"); }
-      finally { third.close(); }
-    } finally { second.close(); }
-  } finally { first.close(); }
 });
 
 test("branch restore/fork retains the fallback selection in a fresh adapter process", async () => {
@@ -493,14 +443,7 @@ test("installed extension entry registers the same native route for parent and w
   }
 });
 
-test("abort during transition handshake prevents replacement and settles the native host", async () => {
-  const h = await host(["quota", "ok"], { flush: "absent" });
-  h.api.events.on("magic-context:flush", () => { void h.session.abort(); });
-  try { await h.session.prompt("abort flush"); expect(h.dispatches).toHaveLength(1); expect(h.order).not.toContain("transition"); expect(h.session.isStreaming).toBe(false); }
-  finally { h.close(); }
-});
-
-test("rotating between two accounts of one provider is a same-model account change: one flush, one counted transition, and cache activity for the account that answered", async () => {
+test("rotating between two accounts of one provider is a same-model account change: one counted transition, no flush, and cache activity for the account that answered", async () => {
   process.env.NATIVE_ROUTER_TEST_KEY_POOL_ONE = "synthetic-pool-one";
   process.env.NATIVE_ROUTER_TEST_KEY_POOL_TWO = "synthetic-pool-two";
   const routing = { accounts: ["pool-one", "pool-two"], candidates: [{ provider: "fake-a", account: "pool-one" }, { provider: "fake-a", account: "pool-two" }] };
@@ -510,7 +453,7 @@ test("rotating between two accounts of one provider is a same-model account chan
   try {
     await h.session.prompt("account rotation");
     expect(h.dispatches.map(d => d.physical)).toEqual(["fake-a", "fake-a"]);
-    expect(h.order.filter(step => step === "flush")).toHaveLength(1);
+    expect(h.order.filter(step => step === "flush")).toHaveLength(0);
     expect(transitions).toEqual([expect.objectContaining({ from: "fake-a/model#pool-one", to: "fake-a/model#pool-two" })]);
     expect((await h.runtime.getAuth("fake-a"))?.auth.apiKey).toBe("synthetic-pool-two");
     const model = h.runtime.getModel("fake-a", "model")!;
@@ -520,15 +463,16 @@ test("rotating between two accounts of one provider is a same-model account chan
   } finally { h.close(); delete process.env.NATIVE_ROUTER_TEST_KEY_POOL_ONE; delete process.env.NATIVE_ROUTER_TEST_KEY_POOL_TWO; }
 });
 
-test("a failed flush blocks the same-model account change: the second account never dispatches", async () => {
+test("an account change dispatches and activates the second key with no flush to refuse", async () => {
   process.env.NATIVE_ROUTER_TEST_KEY_POOL_ONE = "synthetic-pool-one";
   process.env.NATIVE_ROUTER_TEST_KEY_POOL_TWO = "synthetic-pool-two";
   const routing = { accounts: ["pool-one", "pool-two"], candidates: [{ provider: "fake-a", account: "pool-one" }, { provider: "fake-a", account: "pool-two" }] };
   const h = await host(["quota", "ok"], { routing, flush: "failed" });
   try {
-    await h.session.prompt("blocked rotation");
-    expect(h.dispatches.map(d => d.physical)).toEqual(["fake-a"]);
-    expect((await h.runtime.getAuth("fake-a"))?.auth.apiKey).toBe("synthetic-pool-one");
+    await h.session.prompt("account rotation");
+    expect(h.dispatches.map(d => d.physical)).toEqual(["fake-a", "fake-a"]);
+    expect(h.order.filter(x => x === "flush")).toHaveLength(0);
+    expect((await h.runtime.getAuth("fake-a"))?.auth.apiKey).toBe("synthetic-pool-two");
   } finally { h.close(); delete process.env.NATIVE_ROUTER_TEST_KEY_POOL_ONE; delete process.env.NATIVE_ROUTER_TEST_KEY_POOL_TWO; }
 });
 
@@ -1131,6 +1075,52 @@ test("a configured disabled candidate is out of automatic routing until the edit
     await ui.command("route-order", "reset");
     await h.session.prompt("reset restores the configured disabled state");
     expect(h.dispatches.map(d => d.physical)).toEqual(["fake-b", "fake-a", "fake-b"]);
+  } finally { h.close(); }
+});
+
+test("provider and account disabled flags must be booleans, and a fully disabled route still loads", () => {
+  expect(() => parseConfig({ providers: { a: { disabled: "yes" } }, routes: {} })).toThrow("providers.a.disabled must be a boolean");
+  expect(() => parseConfig({ providers: { a: { accounts: { one: { apiKeyEnv: "X", disabled: 1 } } } }, routes: {} })).toThrow("account one.disabled must be a boolean");
+  const config = parseConfig({ providers: { a: { disabled: true, accounts: { one: { apiKeyEnv: "X" } } } }, routes: { work: { candidates: [{ provider: "a", id: "m" }] } } });
+  expect(config.routes.work.candidates).toHaveLength(1);
+});
+
+test("a provider disabled in config is excluded from automatic routing, pin, cycle, and the order editor", async () => {
+  const h = await host([], { providerDisabled: "fake-a" });
+  const ui = routeOrderUI(h);
+  try {
+    await h.session.prompt("provider disabled A is skipped");
+    await ui.command("route-pin"); // picker offers only visible candidates; its stub picks the first
+    await h.session.prompt("pinned visible candidate serves");
+    await ui.command("route-pin", "fake-a/model");
+    expect(ui.notices.at(-1)).toContain("disabled in provider configuration");
+    await (h.shortcuts.get("ctrl+shift+m") as { handler: (ctx: never) => Promise<void> }).handler(ui.ctx as never);
+    await h.session.prompt("cycle skips the disabled provider");
+    await ui.edit("\x1b"); // open and cancel the editor to capture its screen
+    expect(ui.screen.join("\n")).not.toContain("fake-a/model");
+    expect(h.dispatches.map(d => d.physical)).toEqual(["fake-b", "fake-b", "fake-c"]);
+  } finally { h.close(); }
+});
+
+test("an account disabled in config is excluded while sibling providers keep serving", async () => {
+  const keys = { NATIVE_ROUTER_TEST_KEY_FAKE_A: "synthetic-key-a", NATIVE_ROUTER_TEST_KEY_FAKE_B: "synthetic-key-b", NATIVE_ROUTER_TEST_KEY_FAKE_C: "synthetic-key-c" };
+  for (const [name, value] of Object.entries(keys)) process.env[name] = value;
+  const h = await host([], { accounts: true, accountDisabled: "acct-fake-a" });
+  try {
+    await h.session.prompt("disabled account skipped");
+    expect(h.dispatches.map(d => d.physical)).toEqual(["fake-b"]);
+  } finally { h.close(); for (const name of Object.keys(keys)) delete process.env[name]; }
+});
+
+test("a route whose only provider is config-disabled loads but cannot dispatch", async () => {
+  const h = await host([], { routing: { accounts: [], candidates: [{ provider: "fake-a" }] }, providerDisabled: "fake-a" });
+  try {
+    let error = "";
+    try { await h.session.prompt("only disabled provider"); } catch (caught) { error = caught instanceof Error ? caught.message : String(caught); }
+    const messages = h.manager.getBranch().flatMap(e => e.type === "message" ? [e.message] : []);
+    const text = `${error} ${messages.map(m => "errorMessage" in m ? m.errorMessage ?? "" : "").join(" ")}`;
+    expect(h.dispatches).toHaveLength(0);
+    expect(text).toContain("provider/account disabled in config");
   } finally { h.close(); }
 });
 

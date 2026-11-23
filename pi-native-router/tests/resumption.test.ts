@@ -344,3 +344,35 @@ test("explicit re-arm on a restored empty route error derives waiting from scope
     expect(h.sent).toHaveLength(0);
   } finally { h.close(); }
 });
+
+const cleanBranch = (h: ReturnType<typeof fixture>) => {
+  h.branch.push({ id: "u1", type: "message", message: { role: "user", content: "hi" } });
+  h.branch.push({ id: "a1", type: "message", message: { role: "assistant", provider: "a", model: "m", stopReason: "stop", content: [{ type: "text", text: "ok" }], timestamp: h.now() } });
+};
+
+test("idle arm on a quota-cooling route waits and sends the continue message without a failed turn", async () => {
+  const h = fixture();
+  try {
+    cleanBranch(h);
+    h.health.mark(h.resolved.model, { kind: "quota", scope: "model", delayMs: 60_000 });
+    await h.cmd("on");
+    expect(await h.status()).toContain("waiting");
+    await h.advance(61_000);
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0].customType).toBe(RESUME_MESSAGE);
+  } finally { h.close(); }
+});
+
+test("idle arm stays armed without a quota cooldown, and a transient cooldown never waits", async () => {
+  const h = fixture();
+  try {
+    cleanBranch(h);
+    await h.cmd("on");
+    expect(await h.status()).toContain("armed");
+    h.health.mark(h.resolved.model, { kind: "transient", scope: "model", delayMs: 60_000 });
+    await h.cmd("on");
+    expect(await h.status()).toContain("armed");
+    await h.advance(61_000);
+    expect(h.sent).toHaveLength(0);
+  } finally { h.close(); }
+});

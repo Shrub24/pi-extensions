@@ -52,7 +52,7 @@ export interface StrategyTarget {
   quota: StrategyQuota;
   pricing: StrategyPrice;
   peak: { active: boolean; multiplier: number; costTreatment: "router-applies" | "provider-recorded" | "none" };
-  cache: { status: "known" | "unknown"; lastSuccessfulAt?: number; estimatedExpiresAt?: number; source?: string };
+  cache: { status: "known" | "unknown"; lastSuccessfulAt?: number };
   /** Cache-rebuild cost is not inferred from cache age alone; only same-target selection is known to avoid a switch. */
   switchingCost: { status: "same-target" | "unknown"; reason?: string };
 }

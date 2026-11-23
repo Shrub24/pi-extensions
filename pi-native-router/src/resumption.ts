@@ -53,6 +53,8 @@ interface Intent {
   // A tracker block needs an affirmative later reading even after manual clearing.
   trackerRequired: Set<string>; resumed: boolean; progressed: boolean;
   failureLimits: Map<string, CauseRecord>;
+  // Idle cooldown wait: the first user prompt claims the task, as it does for an armed intent.
+  idleWait?: boolean;
 }
 export type Schedule = (run: () => void, delay: number) => () => void;
 export const nativeSchedule: Schedule = (run, delay) => { const timer = setTimeout(run, delay); timer.unref?.(); return () => clearTimeout(timer); };
@@ -184,7 +186,7 @@ export function installResumption(pi: ExtensionAPI, deps: Dependencies) {
       if (!persist("waking", "capacity ready; continuation claimed")) return;
       if (!valid(i, ctx, true) || !ctx.isIdle() || ctx.hasPendingMessages() || now() >= i.row.deadline) { stop("wake cancelled before enqueue"); return; }
       cleanup(); i.next = undefined; i.attempts++; i.resumed = true; i.progressed = false;
-      pi.sendMessage({ customType: RESUME_MESSAGE, content: "Capacity restored. Continue the interrupted task from its existing state; do not repeat completed tools.", display: false,
+      pi.sendMessage({ customType: RESUME_MESSAGE, content: "continue", display: false,
         details: { intent: i.row.id, generation: i.row.generation } }, { triggerTurn: true });
       notify();
     } catch { if (intent === i) suspend(); }
@@ -256,11 +258,32 @@ export function installResumption(pi: ExtensionAPI, deps: Dependencies) {
             }
           }
         }
+        const estimate = ctx.getContextUsage()?.tokens ?? 0;
         if (terminal?.safe && terminal.capacity && ctx.isIdle()) wait(ctx, terminal.estimate);
+        else if (ctx.isIdle() && idleCooldown(ctx, estimate)) wait(ctx, estimate);
         else queueDeadline();
       } catch (error) { ctx.ui.notify(`native-router resume: ${error instanceof Error ? error.message : String(error)}`, "error"); }
     },
   });
+  // Idle arm on a route cooling on quota or reset-bound capacity: waits without a settled failure, so a clean branch
+  // can resume. Aborted or errored branches keep the settled-failure rules; unanswered tool calls never wait.
+  function idleCooldown(ctx: ExtensionContext, estimate: number): boolean {
+    const i = intent;
+    if (!i) return false;
+    const messages = ctx.sessionManager.getBranch().flatMap(e => e.type === "message" ? [e.message] : []);
+    const last = messages.at(-1);
+    if (last?.role === "assistant" && (last.stopReason === "error" || last.stopReason === "aborted")) return false;
+    const pending = new Set<string>();
+    for (const message of messages) {
+      if (message.role === "assistant") for (const content of message.content) if (content.type === "toolCall") pending.add(content.id);
+      if (message.role === "toolResult") pending.delete(message.toolCallId);
+    }
+    if (pending.size > 0) return false;
+    i.estimate = estimate;
+    try { if (!readiness(i, ctx).allCapacity) return false; } catch { suspend(); return false; }
+    i.idleWait = true;
+    return true;
+  }
   function queueDeadline() {
     if (!intent) return;
     cleanup();
@@ -287,12 +310,12 @@ export function installResumption(pi: ExtensionAPI, deps: Dependencies) {
         if (allowed && !persist("running", "resuming interrupted task")) run.denied = true;
       }
     } else if (event.messageType === "user" && intent && ACTIVE.has(intent.phase)) {
-      if (intent.phase === "armed" && intent.task === undefined) intent.task = randomUUID();
+      if ((intent.phase === "armed" || intent.idleWait) && intent.task === undefined) intent.task = randomUUID();
       else stop("new submitted user intent");
     }
   });
   pi.on("input", event => {
-    if (event.source !== "extension" && intent && ACTIVE.has(intent.phase) && (intent.phase !== "armed" || intent.task !== undefined)) stop("new submitted user intent");
+    if (event.source !== "extension" && intent && ACTIVE.has(intent.phase) && ((intent.phase !== "armed" && !intent.idleWait) || intent.task !== undefined)) stop("new submitted user intent");
   });
   pi.on("message_end", event => {
     if (event.message.role === "assistant" && event.message.stopReason !== "error" && event.message.stopReason !== "aborted" && intent?.resumed && ACTIVE.has(intent.phase)) {

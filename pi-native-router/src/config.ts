@@ -8,18 +8,24 @@ export const PACKAGE_ID = "pi-native-router";
 /** Exactly one key source: an environment variable name or an absolute file path (e.g. a sops-nix secret). */
 export type KeySource = { apiKeyEnv: string; apiKeyFile?: undefined } | { apiKeyFile: string; apiKeyEnv?: undefined };
 /** One key of a multi-account provider. Its id is what routes, the footer and telemetry show. */
-export type Account = KeySource & { quota?: QuotaSource };
+export type Account = KeySource & { quota?: QuotaSource; disabled?: true };
 /**
  * Everything the router knows about one provider. Shared settings sit on the provider: a single key or quota
  * when it has no accounts. `accounts` holds several keys, each with its own quota.
  */
 export interface ProviderConfig {
   name?: string;
+  disabled?: true;
   key?: KeySource;
   quota?: QuotaSource;
   accounts: Record<string, Account>;
 }
-export interface Candidate { provider: string; id: string; thinkingLevel: ModelThinkingLevel; cacheTtlMs?: number; account?: string; disabled?: true }
+export interface Candidate { provider: string; id: string; thinkingLevel: ModelThinkingLevel; account?: string; disabled?: true }
+/** A provider- or account-level config disable is a hard ceiling: no automatic or manual surface may select the candidate. */
+export function configDisabled(candidate: { provider: string; account?: string }, config: Config): boolean {
+  const provider = config.providers[candidate.provider];
+  return provider?.disabled === true || (candidate.account !== undefined && provider?.accounts[candidate.account]?.disabled === true);
+}
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export interface RouteStrategyConfig { module: string; options: Record<string, JsonValue> }
 export interface RouteConfig {
@@ -40,7 +46,7 @@ export interface Config {
   display: Display;
   providers: Record<string, ProviderConfig>;
   routes: Record<string, RouteConfig>;
-  flushTimeoutMs: number;
+  transitionTimeoutMs: number;
   sharedHealth: boolean;
   pricingOverrides: Record<string, { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }>;
 }
@@ -101,7 +107,8 @@ function parseProviders(value: unknown): Record<string, ProviderConfig> {
   for (const [id, raw] of Object.entries(record(value ?? {}))) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) || id === "route") throw new Error(`Invalid provider id: ${id}`);
     const p = record(raw);
-    keys(p, ["name", "apiKeyEnv", "apiKeyFile", "quota", "accounts"]);
+    keys(p, ["name", "apiKeyEnv", "apiKeyFile", "quota", "accounts", "disabled"]);
+    if (p.disabled !== undefined && typeof p.disabled !== "boolean") throw new Error(`providers.${id}.disabled must be a boolean`);
     const name = p.name === undefined ? undefined : nonEmpty(`providers.${id}.name`, p.name);
     const hasKey = p.apiKeyEnv !== undefined || p.apiKeyFile !== undefined;
     if (hasKey && p.accounts !== undefined) throw new Error(`providers.${id}: set a single key or accounts, not both`);
@@ -112,14 +119,16 @@ function parseProviders(value: unknown): Record<string, ProviderConfig> {
       if (owner !== undefined) throw new Error(`Account id ${accountId} is used by providers ${owner} and ${id}; account ids must be unique`);
       accountOwners.set(accountId, id);
       const account = record(accountRaw);
-      keys(account, ["apiKeyEnv", "apiKeyFile", "quota"]);
-      accounts[accountId] = { ...parseKeySource(`account ${accountId}`, account), ...(account.quota === undefined ? {} : { quota: parseQuota(`account ${accountId}`, account.quota) }) };
+      keys(account, ["apiKeyEnv", "apiKeyFile", "quota", "disabled"]);
+      if (account.disabled !== undefined && typeof account.disabled !== "boolean") throw new Error(`account ${accountId}.disabled must be a boolean`);
+      accounts[accountId] = { ...parseKeySource(`account ${accountId}`, account), ...(account.quota === undefined ? {} : { quota: parseQuota(`account ${accountId}`, account.quota) }), ...(account.disabled === true ? { disabled: true as const } : {}) };
     }
     if (p.accounts !== undefined && Object.keys(accounts).length === 0) throw new Error(`providers.${id}.accounts must not be empty`);
     const quota = p.quota === undefined ? undefined : parseQuota(`providers.${id}`, p.quota);
     if (quota && Object.keys(accounts).length > 0) throw new Error(`providers.${id}: put quota on each account when accounts are set`);
     providers[id] = {
       ...(name === undefined ? {} : { name }),
+      ...(p.disabled === true ? { disabled: true as const } : {}),
       ...(hasKey ? { key: parseKeySource(`providers.${id}`, p) } : {}),
       ...(quota === undefined ? {} : { quota }),
       accounts,
@@ -136,7 +145,7 @@ function displayOf(providers: Record<string, ProviderConfig>): Display {
 
 export function parseConfig(raw: unknown): Config {
   const config = record(raw);
-  keys(config, ["providers", "routes", "flushTimeoutMs", "sharedHealth", "pricing", "shortcuts"]);
+  keys(config, ["providers", "routes", "transitionTimeoutMs", "sharedHealth", "pricing", "shortcuts"]);
   const shortcutsRaw = record(config.shortcuts ?? {});
   keys(shortcutsRaw, ["cyclePin"]);
   const cyclePin = shortcutsRaw.cyclePin ?? DEFAULT_CYCLE_PIN;
@@ -167,15 +176,14 @@ export function parseConfig(raw: unknown): Config {
     // configured order. Each expansion keeps its own health, stickiness and cache epoch.
     const candidates = r.candidates.flatMap((value): Candidate[] => {
       const c = record(value);
-      keys(c, ["provider", "id", "thinkingLevel", "cacheTtlMs", "account", "disabled"]);
+      keys(c, ["provider", "id", "thinkingLevel", "account", "disabled"]);
       if (typeof c.provider !== "string" || !c.provider || c.provider === "route" || c.provider.includes("#") || typeof c.id !== "string" || !c.id || c.id.includes("#")) throw new Error("Candidate needs physical provider and id");
       const accounts = providers[c.provider]?.accounts ?? {};
       if (c.account !== undefined && (typeof c.account !== "string" || !accounts[c.account])) throw new Error(`Candidate account must reference an account of provider ${c.provider}`);
       const thinkingLevel = c.thinkingLevel ?? "off";
       if (typeof thinkingLevel !== "string" || !levels.includes(thinkingLevel)) throw new Error("Invalid thinkingLevel");
-      const cacheTtlMs = c.cacheTtlMs === undefined ? undefined : integer(c.cacheTtlMs, 0, 1, Number.MAX_SAFE_INTEGER);
       if (c.disabled !== undefined && typeof c.disabled !== "boolean") throw new Error("Candidate disabled must be a boolean");
-      const base = { provider: c.provider, id: c.id, thinkingLevel: thinkingLevel as ModelThinkingLevel, ...(cacheTtlMs === undefined ? {} : { cacheTtlMs }), ...(c.disabled ? { disabled: true as const } : {}) };
+      const base = { provider: c.provider, id: c.id, thinkingLevel: thinkingLevel as ModelThinkingLevel, ...(c.disabled ? { disabled: true as const } : {}) };
       if (typeof c.account === "string") return [{ ...base, account: c.account }];
       const pool = Object.keys(accounts);
       return pool.length === 0 ? [base] : pool.map(account => ({ ...base, account }));
@@ -205,7 +213,7 @@ export function parseConfig(raw: unknown): Config {
     providers,
     display: displayOf(providers),
     routes,
-    flushTimeoutMs: integer(config.flushTimeoutMs, 5000, 1, 60_000),
+    transitionTimeoutMs: integer(config.transitionTimeoutMs, 5000, 1, 60_000),
     sharedHealth: config.sharedHealth !== false,
     pricingOverrides,
     shortcuts: { cyclePin: cyclePin.trim() },

@@ -6,7 +6,7 @@ import type { Api, Message, Model, ThinkingLevel as ModelThinkingLevel } from "@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { readConfig, type Candidate, type Config, type KeySource, type RouteConfig } from "./config";
+import { configDisabled, readConfig, type Candidate, type Config, type KeySource, type RouteConfig } from "./config";
 import { commandSlots, completeArguments } from "./completions";
 import { keyActive, readKey, runtimeKeysAvailable, useKey } from "./accounts";
 import { HealthStore } from "./health-store";
@@ -19,8 +19,8 @@ import { codexbarConfigPath, generateCodexbarConfig, readCodexbarConfig, writeCo
 import { defaultPricingPath, loadSnapshot, refreshSnapshot, saveSnapshot } from "./pricing/cache";
 import { lookup } from "./pricing/catalog";
 import { applyPeak, backfillCost, isPeakPriced, isPeakRecorded, labelRecordedPeak, type CostUsage } from "./pricing/reconcile";
-import { accountOf, admissionKeys, cacheExpiry, choose, cycleTarget, classify, clampLevel, eligibleCandidates, fitsRequest, Health, identity, observe, partialOutput, physicalOf, requiredContext, restore, THINKING_ORDER, type Resolved, type State } from "./policy";
-import { beforeTransition, flushBridge, type FlushHook, type TransitionHook } from "./transition";
+import { accountOf, admissionKeys, choose, cycleTarget, classify, clampLevel, eligibleCandidates, fitsRequest, Health, identity, observe, partialOutput, physicalOf, requiredContext, restore, THINKING_ORDER, type Resolved, type State } from "./policy";
+import { beforeTransition, type TransitionHook } from "./transition";
 import { evaluateStrategy, loadStrategy, type LoadedStrategy, type RoutingContext, type StrategyTarget } from "./strategy";
 import { projectQuotaObservation, projectStrategyPrice } from "./strategy-projection";
 import { installResumption, type Schedule } from "./resumption";
@@ -47,6 +47,7 @@ function available(route: RouteConfig, ctx: ExtensionContext, config: Config): R
   // A host without runtime key activation cannot serve keyed candidates; default-auth candidates stay usable.
   const keys = runtimeKeysAvailable(ctx);
   return route.candidates.flatMap(candidate => {
+    if (configDisabled(candidate, config)) return [];
     const model = ctx.modelRegistry.find(candidate.provider, candidate.id);
     if (!model || model.api === "pi-virtual") return [];
     const source = keyOf(candidate, config);
@@ -113,7 +114,7 @@ function branchState(ctx: ExtensionContext, role: string): State | undefined {
   const activity = branch.findLast(e => e.type === "custom" && e.customType === CACHE_ACTIVITY_ENTRY && (e.data as { logical?: string })?.logical === `route/${role}`);
   if (activity?.type === "custom") {
     const fact = activity.data as State["cacheActivity"];
-    if (fact && fact.physical === state.physical && Number.isSafeInteger(fact.at) && fact.at >= 0 && (fact.consumedAt === undefined || (Number.isSafeInteger(fact.consumedAt) && fact.consumedAt >= fact.at))) state.cacheActivity = fact;
+    if (fact && fact.physical === state.physical && Number.isSafeInteger(fact.at) && fact.at >= 0) state.cacheActivity = fact;
   }
   return state;
 }
@@ -135,6 +136,8 @@ export function installRouter(pi: ExtensionAPI, config: Config, options: { trans
   };
   // Configured `disabled` candidates start out of automatic routing; the session order editor can enable them.
   const enabled = (ctx: ExtensionContext, role: string, target: string) => {
+    const candidate = config.routes[role].candidates.find(c => identity(c, c.account) === target);
+    if (candidate && configDisabled(candidate, config)) return false;
     const override = orderOf(ctx, role)?.items.find(item => item.target === target);
     return override ? override.enabled : !config.routes[role].candidates.some(c => c.disabled && identity(c, c.account) === target);
   };
@@ -180,8 +183,10 @@ export function installRouter(pi: ExtensionAPI, config: Config, options: { trans
       }
     } catch (error) { degrade(error); }
   };
-  const hook = options.transition ?? flushBridge(pi, config.flushTimeoutMs);
-  const flush = flushBridge(pi, config.flushTimeoutMs);
+  // A physical change rebuilds the route's cache anyway, so Magic Context is not asked to flush first:
+  // it now resolves the model each request actually runs on and re-renders on its own model-change
+  // signal. The expiry flush below stays, because only the router knows a candidate's cache lifetime.
+  const hook = options.transition ?? (async () => {});
   const queues = new Map<string, Promise<unknown>>();
   const activities = new Map<string, State["cacheActivity"]>();
   async function serialized<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
@@ -209,7 +214,7 @@ export function installRouter(pi: ExtensionAPI, config: Config, options: { trans
     const loaded = new Map(candidates.map(value => [identity(value.model, value.candidate.account), value]));
     const eligibleIds = new Set(eligible.map(value => identity(value.model, value.candidate.account)));
     const currentActivity = input.state?.cacheActivity;
-    const targets: StrategyTarget[] = route.candidates.map((candidate, configuredOrder) => {
+    const targets: StrategyTarget[] = route.candidates.filter(candidate => !configDisabled(candidate, config)).map((candidate, configuredOrder) => {
       const targetId = identity(candidate, candidate.account);
       const found = loaded.get(targetId);
       const model = found?.model ?? ctx.modelRegistry.find(candidate.provider, candidate.id);
@@ -249,13 +254,12 @@ export function installRouter(pi: ExtensionAPI, config: Config, options: { trans
         registered: Boolean(model && model.api !== "pi-virtual"), eligible: eligibleNow, rejectionReasons,
         ...(model?.name ? { displayName: model.name } : {}), ...(model ? { contextWindow: model.contextWindow, maxTokens: model.maxTokens } : {}),
         thinkingLevel: candidate.thinkingLevel, ...(model ? { effectiveThinkingLevel: routeLevel(model, candidate.thinkingLevel, userThinking(ctx, role)) } : {}), quota, pricing,
-        peak: { active, multiplier: active ? 2 : 1, costTreatment: active ? isPeakPriced(candidate.provider, candidate.id, now) ? "router-applies" : "provider-recorded" : "none" }, cache: cacheKnown ? { status: "known", lastSuccessfulAt: currentActivity.at,
-          ...(candidate.cacheTtlMs === undefined ? {} : { estimatedExpiresAt: currentActivity.at + candidate.cacheTtlMs }), source: "session activity estimate" } : { status: "unknown" },
+        peak: { active, multiplier: active ? 2 : 1, costTreatment: active ? isPeakPriced(candidate.provider, candidate.id, now) ? "router-applies" : "provider-recorded" : "none" }, cache: cacheKnown ? { status: "known", lastSuccessfulAt: currentActivity.at } : { status: "unknown" },
           switchingCost: input.current === targetId ? { status: "same-target" } : { status: "unknown", reason: "no per-target cache-token replay estimate" } };
     });
     return { version: 1, now, mode: input.mode, reason: input.reason, options: route.strategy?.options ?? {},
       route: { role, contextWindow: route.contextWindow, outputReserve: route.outputReserve, stayRetries: route.stayRetries, maxTransitions: route.maxTransitions,
-        maxRecoveries: route.maxRecoveries, configuredOrder: route.candidates.map(candidate => identity(candidate, candidate.account)) },
+        maxRecoveries: route.maxRecoveries, configuredOrder: route.candidates.filter(candidate => !configDisabled(candidate, config)).map(candidate => identity(candidate, candidate.account)) },
       targets, eligibleTargetIds: [...eligibleIds], ...(input.current ? { currentTargetId: input.current } : {}), ...(input.pin ? { pinnedTargetId: input.pin } : {}),
       ...(input.recovery ? { recoveryTargetId: input.recovery } : {}), excludedTargetIds: [...(input.excluded ?? [])],
       ...(input.failed ? { failure: { kind: input.failureKind ?? "unknown", failedTargetId: input.failed } } : {}),
@@ -435,6 +439,7 @@ export function installRouter(pi: ExtensionAPI, config: Config, options: { trans
         const detail = route.candidates.map(candidate => {
           const target = `${candidate.provider}/${candidate.id}${candidate.account ? `#${candidate.account}` : ""}`;
           const model = ctx.modelRegistry.find(candidate.provider, candidate.id);
+          if (configDisabled(candidate, config)) return `${target}: provider/account disabled in config`;
           if (!enabled(ctx, role, target)) return `${target}: disabled for automatic routing`;
           if (!model || model.api === "pi-virtual") return `${target}: not registered`;
           const source = keyOf(candidate, config);
@@ -465,32 +470,17 @@ export function installRouter(pi: ExtensionAPI, config: Config, options: { trans
       }
       const now = options.now?.() ?? Date.now();
       const logical = `route/${role}`;
-      const ttl = route.candidates.find(c => identity(c, c.account) === state.physical)?.cacheTtlMs;
-      const expired = cacheExpiry(state.cacheActivity, logical, state.physical, ttl, now);
       const switching = Boolean(state.physical && physical !== state.physical);
       if (switching) {
         if (state.transitions >= route.maxTransitions) throw new Error(`Native route/${role} transition budget exhausted`);
         const transition = { sessionId: ctx.sessionManager.getSessionId(), logical: `route/${role}`, from: state.physical, to: physical };
-        await beforeTransition(pi, hook, transition, config.flushTimeoutMs, request.signal);
+        await beforeTransition(pi, hook, transition, config.transitionTimeoutMs, request.signal);
         state.transitions++;
         state.retries = 0;
         pi.events.emit("native-router:transition", transition);
         if (request.failed && ctx.hasUI) ctx.ui.notify(`native-router: ${logical} failed over from ${transition.from} to ${physical}; the route's cache rebuilds on the next request`, "warning");
-        if (expired) {
-          state.cacheActivity = { ...state.cacheActivity!, consumedAt: state.cacheActivity!.at };
-          activities.set(activityKey, state.cacheActivity);
-          pi.appendEntry(CACHE_ACTIVITY_ENTRY, state.cacheActivity);
-          pi.events.emit("native-router:estimated-cache-invalidation", { ...transition, physical, reason: "estimated-expiry" });
-        }
-      } else if (expired) {
-        const session = { sessionId: ctx.sessionManager.getSessionId() };
-        await flush(session, request.signal);
-        state.cacheActivity = { ...state.cacheActivity!, consumedAt: state.cacheActivity!.at };
-        activities.set(activityKey, state.cacheActivity);
-        pi.appendEntry(CACHE_ACTIVITY_ENTRY, state.cacheActivity);
-        pi.events.emit("native-router:estimated-cache-invalidation", { ...session, logical, physical, reason: "estimated-expiry" });
       }
-      // The account's key is activated after any pre-dispatch flush, so a blocked replacement leaves the runtime key alone.
+      // The account's key is activated before the replacement request, so a blocked replacement leaves the runtime key alone.
       if (key) {
         try { await useKey(ctx, selected.candidate.provider, key); }
         catch (error) {
@@ -838,7 +828,7 @@ export function installRouter(pi: ExtensionAPI, config: Config, options: { trans
       if (model?.provider !== "route" || !config.routes[model.id]) { ctx.ui.notify("native-router: select a route first", "warning"); return; }
       if (args.trim() && args.trim() !== "reset") { ctx.ui.notify("Usage: /route-order [reset]", "error"); return; }
       const role = model.id;
-      const defaults = config.routes[role].candidates.map(c => ({ target: identity(c, c.account), enabled: !c.disabled }));
+      const defaults = config.routes[role].candidates.filter(c => !configDisabled(c, config)).map(c => ({ target: identity(c, c.account), enabled: !c.disabled }));
       let items: OrderItem[] | undefined;
       if (args.trim() === "reset") items = defaults;
       else {
@@ -863,18 +853,20 @@ export function installRouter(pi: ExtensionAPI, config: Config, options: { trans
       const model = ctx.model;
       if (!model || model.provider !== "route" || !config.routes[model.id]) { ctx.ui.notify("native-router: select a route first", "warning"); return; }
       const role = model.id;
-      const labels = config.routes[role].candidates.map(c => identity(c, c.account));
+      const visible = config.routes[role].candidates.filter(c => !configDisabled(c, config));
+      const labels = visible.map(c => identity(c, c.account));
       const requested = args.trim();
       let choice: string | null;
       if (requested === "") {
         if (!ctx.hasUI) { ctx.ui.notify(`native-router: ${role} candidates: ${labels.join(", ")}`, "info"); return; }
         // Cooling candidates stay selectable; the label says so, and a pin on one falls back until it recovers.
-        const choices = config.routes[role].candidates.map((c, index) => blockedTarget(ctx, c) ? `${labels[index]}${COOLING_MARK}` : labels[index]);
+        const choices = visible.map((c, index) => blockedTarget(ctx, c) ? `${labels[index]}${COOLING_MARK}` : labels[index]);
         const picked = await ctx.ui.select(`Pin ${role} to`, ["auto", ...choices]);
         if (picked === undefined) return;
         choice = picked === "auto" ? null : picked.endsWith(COOLING_MARK) ? picked.slice(0, -COOLING_MARK.length) : picked;
       } else if (requested === "auto") choice = null;
       else if (labels.includes(requested)) choice = requested;
+      else if (config.routes[role].candidates.some(c => identity(c, c.account) === requested)) { ctx.ui.notify(`native-router: ${requested} is disabled in provider configuration; ${role} candidates: ${labels.join(", ") || "none"}`, "error"); return; }
       else { ctx.ui.notify(`native-router: ${requested} is not a candidate of ${role}; use auto or one of: ${labels.join(", ")}`, "error"); return; }
       await pinRoute(ctx, role, choice);
     },

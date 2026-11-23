@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { beforeTransition, flushBridge } from "../src/transition";
+import { beforeTransition } from "../src/transition";
 
 function bus() {
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
@@ -10,18 +10,7 @@ function bus() {
     count(name: string) { return listeners.get(name)?.size ?? 0; },
   };
 }
-test("abort cleans up an outstanding flush handshake and prevents later result reuse", async () => {
-  const events = bus();
-  const pi = { events } as unknown as ExtensionAPI;
-  const controller = new AbortController();
-  const promise = flushBridge(pi, 1000)({ sessionId: "session" }, controller.signal);
-  controller.abort();
-  await expect(promise).rejects.toThrow("aborted");
-  expect(events.count("magic-context:flush-result")).toBe(0);
-  events.emit("magic-context:flush-result", { sessionId: "session", status: "success" });
-});
-
-test("an awaitable subscriber cannot hang a transition after flush succeeds", async () => {
+test("an awaitable subscriber cannot hang a transition", async () => {
   const events = bus();
   const pi = { events } as unknown as ExtensionAPI;
   events.on("native-router:before-transition", payload => {

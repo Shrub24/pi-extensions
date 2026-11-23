@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { parseConfig } from "../src/config";
-import { cacheExpiry, choose, classify, Health, observe, partialOutput, restore } from "../src/policy";
+import { choose, classify, Health, observe, partialOutput, restore } from "../src/policy";
 import { nativeHttpError } from "./native-error";
 
 const error = (errorMessage: string, content: AssistantMessage["content"] = []) => ({ stopReason: "error" as const, errorMessage, content });
@@ -15,9 +15,9 @@ test("configuration is opt-in and invalid paid-route definitions fail rather tha
     { routes: { work: { candidates: [{ provider: "route", id: "nested" }] } } },
     { routes: { work: { candidates: [{ provider: "a", id: "one", thinkingLevel: "unbounded" }] } } },
     { routes: { work: { candidates: [{ provider: "a", id: "one" }, { provider: "a", id: "one" }] } } },
-    { flushTimeoutMs: -1 }, { unknownSetting: true },
-    { routes: { work: { candidates: [{ provider: "a", id: "one", cacheTtlMs: 0 }] } } },
-    { routes: { work: { candidates: [{ provider: "a", id: "one", cacheTtlMs: 1.5 }] } } },
+    { transitionTimeoutMs: -1 }, { unknownSetting: true },
+    // Cache lifetime moved to Magic Context's per-model cache_ttl; a leftover candidate key must fail loudly.
+    { routes: { work: { candidates: [{ provider: "a", id: "one", cacheTtlMs: 1 }] } } },
     { routes: { work: { candidates: [{ provider: "a", id: "one" }], strategy: { module: "relative.ts" } } } },
     { routes: { work: { candidates: [{ provider: "a", id: "one" }], strategy: { module: "/tmp/strategy.js" } } } },
     { routes: { work: { candidates: [{ provider: "a", id: "one" }], strategy: { module: "/tmp/strategy.ts", options: { nested: undefined } } } } },
@@ -86,14 +86,6 @@ test("the route's declared capacity and this request's need exclude undersized m
 
 test("cache TTL uses successful activity epoch, exact threshold, consumption, identity and rollback", () => {
   const activity = { logical: "route/work", physical: "a/one", at: 1000 };
-  expect(cacheExpiry(undefined, "route/work", "a/one", 100, 1100)).toBe(false);
-  expect(cacheExpiry(activity, "route/work", "a/one", undefined, 5000)).toBe(false);
-  expect(cacheExpiry(activity, "route/work", "a/one", 100, 1099)).toBe(false);
-  expect(cacheExpiry(activity, "route/work", "a/one", 100, 1100)).toBe(true);
-  expect(cacheExpiry({ ...activity, consumedAt: 1000 }, "route/work", "a/one", 100, 1100)).toBe(false);
-  expect(cacheExpiry(activity, "route/other", "a/one", 100, 1100)).toBe(false);
-  expect(cacheExpiry(activity, "route/work", "b/one", 100, 1100)).toBe(false);
-  expect(cacheExpiry(activity, "route/work", "a/one", 100, 999)).toBe(false);
 });
 
 test("branch state is JSON-serializable, malformed versions are not trusted, and a legacy floor is ignored", () => {
@@ -138,13 +130,6 @@ test("Pi non-retryable provider limit errors classify as provider-scoped quota f
   for (const text of ["GoUsageLimitError: monthly limit", "FreeUsageLimitError: free tier exhausted", "Monthly usage limit reached", "insufficient_quota", "You have no available balance", "Request failed: out of budget"]) {
     expect(classify(error(text))).toMatchObject({ kind: "quota", scope: "provider" });
   }
-});
-
-test("cache epochs are tied to one account and model combination", () => {
-  const activity = { logical: "route/work", physical: "opencode-go/m#go-a", at: 1000 };
-  expect(cacheExpiry(activity, "route/work", "opencode-go/m#go-a", 100, 1100)).toBe(true);
-  expect(cacheExpiry(activity, "route/work", "opencode-go/m#go-b", 100, 1100)).toBe(false);
-  expect(cacheExpiry(activity, "route/work", "opencode-go/other#go-a", 100, 1100)).toBe(false);
 });
 
 test("partial-output provider quota is observed for health but never replayable", () => {

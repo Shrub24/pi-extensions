@@ -10,7 +10,7 @@ Load this package through Pi package/extension discovery in **both parent and wo
 {
   "compaction": { "enabled": false },
   "pi-native-router": {
-          "flushTimeoutMs": 5000,
+          "transitionTimeoutMs": 5000,
           "routes": {
             "worker": {
               "contextWindow": 200000,
@@ -19,7 +19,7 @@ Load this package through Pi package/extension discovery in **both parent and wo
               "maxTransitions": 3,
               "maxRecoveries": 2,
               "candidates": [
-                { "provider": "anthropic", "id": "YOUR-MODEL-ID", "thinkingLevel": "high", "cacheTtlMs": 1800000 },
+                { "provider": "anthropic", "id": "YOUR-MODEL-ID", "thinkingLevel": "high" },
                 { "provider": "openai-codex", "id": "YOUR-MODEL-ID", "thinkingLevel": "medium" }
               ]
             }
@@ -28,9 +28,9 @@ Load this package through Pi package/extension discovery in **both parent and wo
 }
 ```
 
-IDs must resolve to physical models with configured credentials in the native registry. Missing/unconfigured candidates are skipped; malformed definitions, duplicate candidates, nested routes and unknown settings fail loading. No network probing is performed by the router. Project settings do not override routing: a checkout must not silently redirect paid requests. Reload the extension after configuration edits. Candidate thinking levels are fixed per candidate; Pi clamps them to supported levels. A candidate may set `disabled: true` to start outside automatic routing: it stays in the pin picker and cycle, and `/route-order` can enable it for the session. A route whose candidates are all disabled fails loading. Optional positive integer `cacheTtlMs` opts that physical model into request-driven estimated expiry handling; it is not a provider guarantee and is disabled when omitted.
+IDs must resolve to physical models with configured credentials in the native registry. Missing/unconfigured candidates are skipped; malformed definitions, duplicate candidates, nested routes and unknown settings fail loading. No network probing is performed by the router. Project settings do not override routing: a checkout must not silently redirect paid requests. Reload the extension after configuration edits. Candidate thinking levels are fixed per candidate; Pi clamps them to supported levels. A candidate may set `disabled: true` to start outside automatic routing: it stays in the pin picker and cycle, and `/route-order` can enable it for the session. A route whose candidates are all disabled fails loading.
 
-Defaults per route: `contextWindow:200000`, `outputReserve:8192`, `stayRetries:1`, `maxTransitions:3`, `maxRecoveries:2`. A candidate fits when its context window is at least `max(route.contextWindow, currentContextTokens + route.outputReserve)` and its max output is at least the route reserve. Routed turns use Pi's usage-aware context count (the same count shown in the footer); direct calls fall back to estimating their request messages. Transition/recovery limits may be zero. Timeout is 1–60000ms; routes have 1–32 unique candidates. Disable **native Pi** automatic compaction separately as shown; the router does not invoke it. Magic Context must remain loaded with its own compaction/materialization enabled (its `compaction-off` flush refusal blocks transitions).
+Defaults per route: `contextWindow:200000`, `outputReserve:8192`, `stayRetries:1`, `maxTransitions:3`, `maxRecoveries:2`. A candidate fits when its context window is at least `max(route.contextWindow, currentContextTokens + route.outputReserve)` and its max output is at least the route reserve. Routed turns use Pi's usage-aware context count (the same count shown in the footer); direct calls fall back to estimating their request messages. Transition/recovery limits may be zero. Timeout is 1–60000ms; routes have 1–32 unique candidates. Disable **native Pi** automatic compaction separately as shown; the router does not invoke it. Magic Context must remain loaded with its own compaction/materialization enabled; the router no longer flushes it on a physical switch or on cache expiry.
 
 ### Optional TypeScript choice strategy
 
@@ -56,6 +56,8 @@ The host's native TS module loader caches the module once per absolute path for 
 One `providers` map (user settings only) holds everything the router knows about a provider. Shared settings sit on the provider: an optional `name` (footer label) and a single key or quota. The optional `accounts` map is for multi-account providers only: each account has its own key and quota and is named in routes as `account`.
 
 A key is one of **`apiKeyFile`** (absolute path, e.g. a sops-nix secret; read and trimmed at use time, so rotation takes effect without a restart; preferred) or `apiKeyEnv` (a variable name). Literal keys are rejected. A provider takes either a single key or `accounts`, never both.
+
+A provider or one of its accounts may set `"disabled": true` to take a lapsed subscription out of service without removing its models or routes. Every candidate under it is excluded from automatic routing, the pin picker and completions, cycle, `/route-order`, previews, custom-strategy targets and quota-resumption readiness, and `/route-order` cannot re-enable it for a session. Remove the flag and reload the extension to restore service. A route left with only disabled candidates still loads; dispatch fails naming the disabled provider/account. Quota refresh and `/quotas` keep running for disabled scopes. This is separate from a candidate's own `disabled: true`, which affects automatic routing only and can be re-enabled per session.
 
 ```json
 {
@@ -94,22 +96,11 @@ A key is one of **`apiKeyFile`** (absolute path, e.g. a sops-nix secret; read an
 - A provider with neither a key nor accounts uses Pi's own login (default-auth). Its `quota`, when set, is read by CodexBar's logged-in account for that provider.
 - A missing or empty key source makes that candidate unavailable, never a silent fallback.
 
-Activation uses Pi's runtime key operation (`ModelRuntime.setRuntimeApiKey`, reached through the same private facade as `pi-accounts`). It runs after any pre-dispatch Magic Context flush and before the replacement request. Mutations are serialized per runtime, and the effective key is read back to verify activation. Any failure fails the route closed before dispatch and emits `native-router:account-unavailable`; it never falls back to another key once the account has been selected. **This is provider-global within one Pi runtime**: one active key per provider serves all requests in that process, including overlapping or direct calls. Concurrent isolation requires separate Pi runtimes. Parent and worker processes each keep their own active key. A host without the runtime operation drops keyed candidates from selection, so default-auth candidates keep working; a route whose only candidates are keyed reports that the host lacks runtime key activation. This depends on Pi 1.1.0's private `ModelRuntime` facade and is not a public API: re-validate it on every Pi upgrade. Cooldowns are per account, and provider-scoped failures apply to the provider.
+Activation uses Pi's runtime key operation (`ModelRuntime.setRuntimeApiKey`, reached through the same private facade as `pi-accounts`). It runs before the replacement request. Mutations are serialized per runtime, and the effective key is read back to verify activation. Any failure fails the route closed before dispatch and emits `native-router:account-unavailable`; it never falls back to another key once the account has been selected. **This is provider-global within one Pi runtime**: one active key per provider serves all requests in that process, including overlapping or direct calls. Concurrent isolation requires separate Pi runtimes. Parent and worker processes each keep their own active key. A host without the runtime operation drops keyed candidates from selection, so default-auth candidates keep working; a route whose only candidates are keyed reports that the host lacks runtime key activation. This depends on Pi 1.1.0's private `ModelRuntime` facade and is not a public API: re-validate it on every Pi upgrade. Cooldowns are per account, and provider-scoped failures apply to the provider.
 
-## Per-model cache TTL
+## Cache lifetime
 
-`cacheTtlMs` is set per candidate, so each physical model can carry its own cache lifetime. It is opt-in: a candidate without it never expires its cache and triggers no flush.
-
-```json
-"coder": { "candidates": [
-  { "provider": "anthropic", "id": "opus-5-5", "thinkingLevel": "medium", "cacheTtlMs": 300000 },
-  { "provider": "opencode-go", "id": "deepseek-v4.1-flash", "thinkingLevel": "medium", "cacheTtlMs": 300000 }
-] }
-```
-
-- Use the retention the provider actually gives you (for example `300000` for 5 minutes, `3600000` for 1 hour). The TTL is an estimate: an expired TTL flushes Magic Context before the next dispatch, but it does not prove the provider missed the cache.
-- Cache age is tracked per account and model. Switching accounts or models starts a new epoch, and an account never inherits another's cache age.
-- Successful assistant responses refresh the age; aborted, errored and direct calls do not.
+Cache lifetime is not a router setting. Magic Context resolves the model each request actually runs on, so its own per-model `cache_ttl` follows the physical candidate behind a virtual route and schedules the rebuild; the router neither estimates expiry nor flushes. What the router still tracks is when a target last answered, exposed to choice strategies as `cache.lastSuccessfulAt`. Successful assistant responses refresh it; aborted, errored and direct calls do not, and an account never inherits another account's stamp.
 - Routing stays sticky. Expiry alone never switches a healthy route.
 
 ## Shared health
@@ -175,7 +166,7 @@ The model part of `provider/model` is Pi's own model name, so model labels come 
 `/route-pin` sets a preferred candidate without removing the route's fallbacks. A newly selected pin is a one-shot user override: the next request switches to it even from a healthy current model, if it fits and has available credentials; it may bypass health blocks for that attempt. After dispatch, that target stays sticky. If the attempt fails, normal fallback applies and the block remains; success clears the proven block. With no argument it opens a picker of `auto` and the route's candidates; `/route-pin <candidate>` (for example `opencode-go/deepseek-v4.1-flash#go-c`) or `/route-pin auto` sets it directly, and completion offers the labels. The hotkey cycles the pin to the next configured candidate in route order and wraps, including health-blocked candidates; a blocked pin glyph is red. Set it under `shortcuts.cyclePin` (default `ctrl+shift+m`, which Pi leaves unbound; `ctrl+shift+p` is taken by `app.model.cycleBackward`).
 
 - The pin is stored per route on the session branch, so resume and fork restore it. It is never shared across sessions.
-- A newly changed pin overrides the incumbent once. It may bypass a live health block for that one attempt, while still respecting fit, available credentials, probe leases, activation, transition and flush safeguards. On later requests, an eligible current model stays sticky even if a different pin remains stored; when there is no eligible incumbent, the pin is preferred over route order.
+- A newly changed pin overrides the incumbent once. It may bypass a live health block for that one attempt, while still respecting fit, available credentials, probe leases, activation and transition safeguards. On later requests, an eligible current model stays sticky even if a different pin remains stored; when there is no eligible incumbent, the pin is preferred over route order.
 - A pin belongs to the route you are using: switching the selected model away from a route clears its pin, so
   returning to that route starts from automatic selection. Since a pin can only be set on the selected route,
   no other route is left holding one.
@@ -203,13 +194,13 @@ Resumption is **off by default**. Select a `route/<role>` and explicitly authori
 /route-resume off
 ```
 
-Use a future ISO timestamp with a timezone for `--until`. The default is 24 hours from arming, route scope, and three unsuccessful actual wakes per capacity pause. Arming reports the selected scope, deadline and budget. There is no scope picker. Provider/account and exact-target selectors must intersect the current route; single-key and default-auth providers have no invented account id. `pin` snapshots the current exact physical pin. Changing the pin later preserves that scope. An omitted scope always means the whole route, even with a pin set.
+Use a future ISO timestamp with a timezone for `--until`. The default is 24 hours from arming, route scope, and three unsuccessful actual wakes per capacity pause. Arming reports the selected scope, deadline and budget. Arming an idle session while its scope is cooling on quota or reset-bound capacity waits for that capacity without a failed turn; the first prompt you send then claims the task, and the wake sends the continue message when capacity returns. There is no scope picker. Provider/account and exact-target selectors must intersect the current route; single-key and default-auth providers have no invented account id. `pin` snapshots the current exact physical pin. Changing the pin later preserves that scope. An omitted scope always means the whole route, even with a pin set.
 
 `once` is consumed after the first resumed successful assistant step (including a tool-call step). `on` survives repeated capacity pauses until normal task completion, cancellation or deadline. Successful resumed progress starts a new pause budget; polling and unsuccessful wakes never replenish it. Arming while already stopped on a qualifying quota error enters waiting immediately. Every authorized wake gets one bounded native recovery attempt; immediate retries, transitions and fallback remain bounded within that attempt. Partial output and unresolved tool calls stay stopped.
 
 Waiting starts only after ordinary native recovery settles with empty quota exhaustion or a rate limit with an explicit reset/retry hint, and all otherwise usable candidates in scope are capacity-blocked. Authentication, request/fit errors and exhausted safety budgets alone do not schedule a wake. All quota windows matter: a short-window reset cannot override an exhausted weekly window. Authoritative fresh restoration can allow an earlier recovery attempt; newer error causes still win. Once tracker exhaustion was observed, unavailable/stale readings after a manual clear remain unknown and cannot authorize a wake.
 
-Pi must remain open. Waiting uses tracker observations and coordinated refreshes, with one local check at the next relevant reset (at least one second away), the five-minute recheck bound, or the deadline. Unknown readings back off five minutes. Checks use the existing shared four-minute fetch gate and never invoke operator-clear refresh semantics or paid model requests. Ordinary periodic refreshes also recheck waiting permission. A reset schedules evidence collection; it does not itself declare quota restored. A restored scope must still pass normal credentials, fit, strategy, recovery leases and awaited flushes at dispatch. Automatic resumption never uses a pin's explicit health bypass, and every resumed fallback stays in the saved scope.
+Pi must remain open. Waiting uses tracker observations and coordinated refreshes, with one local check at the next relevant reset (at least one second away), the five-minute recheck bound, or the deadline. Unknown readings back off five minutes. Checks use the existing shared four-minute fetch gate and never invoke operator-clear refresh semantics or paid model requests. Ordinary periodic refreshes also recheck waiting permission. A reset schedules evidence collection; it does not itself declare quota restored. A restored scope must still pass normal credentials, fit, strategy, recovery leases and the transition handshake at dispatch. Automatic resumption never uses a pin's explicit health bypass, and every resumed fallback stays in the saved scope.
 
 The continuation is a native hidden custom message appended to the existing conversation. Completed tools and results are preserved. Preexisting queued `nextTurn` content intentionally joins that conversation. Public pending-message checks postpone wakes during active steering/follow-up. A new actual submitted prompt, `/route-resume off`, abort during a run, selected model change, session/branch/fork/compaction change, or shutdown cancels pending permission. Escape and Ctrl+C cancel waiting through the non-consuming terminal input hook when the host provides it. Pi 1.2.0 does not expose programmatic idle `session.abort()` to extensions; use `/route-resume off` for SDK/RPC idle cancellation. This accepted limitation does not require a host upgrade. Long idle gaps before a wake are supported.
 
@@ -241,7 +232,7 @@ Each change of physical target is appended to `$PI_CODING_AGENT_DIR/pi-native-ro
 
 JSON branch state persists the last dispatched identity and bounded turn-recovery bookkeeping. Restore, fork and compaction retain it. Healthy user turns and tool continuations stay on the physical model; successful failover stays there rather than automatically returning to the first candidate. Candidate/config/catalog changes reconcile against the current registry. Per-turn counters reset when a new real user transcript entry appears, not at native `agent_start` retry boundaries.
 
-Direct registry requests select deterministically from current candidates/health without reading or writing session state, triggering flushes or consuming session recovery budgets. Local health can exclude candidates for direct calls, but direct calls do not update it.
+Direct registry requests select deterministically from current candidates/health without reading or writing session state or consuming session recovery budgets. Local health can exclude candidates for direct calls, but direct calls do not update it.
 
 **A candidate must honour the route's declared capacity, and this request must fit.** The route's configured `contextWindow` is the capacity it advertises to Pi, so every candidate needs at least that window. The request additionally has to fit the conservative canonical/latest-successful-usage estimate plus the reserve, where the reserve is the greater of the configured output reserve and the candidate's maximum output, and the candidate must support the configured output reserve.
 
@@ -258,9 +249,9 @@ Nothing is carried across a model switch: switching roles or candidates never ra
 
 ## Transition handshake
 
-A real session physical change (not initial, same-model or direct dispatch) awaits `magic-context:flush` → matching-session `magic-context:flush-result`. For an opted-in model, an expired successful-activity epoch also flushes before the next dispatch even when the physical model is unchanged; that emits `native-router:estimated-cache-invalidation`, not transition events. Switch plus expiry shares the one transition flush. Only `status:"success"` succeeds. Skips, failures, missing extension/timeouts and aborts prevent replacement dispatch; state/observation is committed only after pre-dispatch work succeeds. Handshakes serialize within the session. The protocol lacks correlation IDs: an unrelated emitter for the **same session** can still produce an ambiguous result; do not issue concurrent external flush requests during routing.
+A real session physical change (not initial, same-model or direct dispatch) does **not** flush. Magic Context resolves the model each request actually runs on, so it re-renders on its own model-change signal, and its per-model `cache_ttl` schedules rebuilds; the router only awaits its own `native-router:before-transition` work. That work is bounded by `transitionTimeoutMs` and the request signal, and state is committed only after it succeeds. Handshakes serialize within the session.
 
-The flush result signals pending work, **not completion of provider-context materialization**. Pi 1.1.0 subsequently runs `context` handlers before physical streaming, on retries and terminal continuations too. Magic Context consumes pending-op/history flags there. Its system adjunct refresh is different: it waits until the next `before_agent_start`, which native retries and settlement continuations do not invoke. Flush is not wrapup or unconditional compression.
+A Magic Context materialization signals pending work, **not completion of provider-context materialization**. Pi 1.1.0 subsequently runs `context` handlers before physical streaming, on retries and terminal continuations too. Magic Context consumes pending-op/history flags there. Its system adjunct refresh is different: it waits until the next `before_agent_start`, which native retries and settlement continuations do not invoke. Flush is not wrapup or unconditional compression.
 
 Local integrations can synchronously register work:
 
@@ -273,11 +264,11 @@ pi.events.on("native-router:transition", (event: any) => {
 });
 ```
 
-`waitUntil` must be called during event delivery; its promise is awaited under the same timeout/abort boundary. `installRouter(pi, config, { transition })` exposes a replaceable local transition hook for an owning integration/test; the default is the Magic Context bridge. Observations do not change logical model selection.
+`waitUntil` must be called during event delivery; its promise is awaited under the same timeout/abort boundary. `installRouter(pi, config, { transition })` exposes a replaceable local transition hook for an owning integration/test; the default is a no-op. Observations do not change logical model selection.
 
 ## Parent / Herdsman workers
 
-Select `--model route/worker`. Inherited virtual models must allow extension discovery; the narrow Herdsman compatibility change recognizes registry virtual models even though their providers do not appear in `getRegisteredProviderIds()`. Pinned virtual models with `noExtensions:true` still need explicit extension paths or a definition that allows discovery. A wrapper using `--no-extensions` must explicitly load this package **and the full Magic Context entry**; the lean MC subagent entry does not register the flush bridge. Parent and worker must read the same route config and use matching Pi APIs; each has independent local health. Bundle loading and activation remain deployment-owner work.
+Select `--model route/worker`. Inherited virtual models must allow extension discovery; the narrow Herdsman compatibility change recognizes registry virtual models even though their providers do not appear in `getRegisteredProviderIds()`. Pinned virtual models with `noExtensions:true` still need explicit extension paths or a definition that allows discovery. A wrapper using `--no-extensions` must explicitly load this package **and the full Magic Context entry**. Parent and worker must read the same route config and use matching Pi APIs; each has independent local health. Bundle loading and activation remain deployment-owner work.
 
 Magic Context's Pi-only idle-TTL disablement and preserved **200000** pressure threshold are peer-owned. This package neither edits external repositories nor changes shared OpenCode TTL policy. Do not deploy until those settings and full-entry worker loading are verified.
 
@@ -289,7 +280,7 @@ bun run typecheck
 bun test tests
 ```
 
-Tests use actual Pi 1.1.0 AgentSession/ModelRuntime with deterministic fake providers, including terminal quota recovery, native transient retry, tool continuation/no replay, flush failure/timeout/abort, capacity requirements, JSON branch restore/fork/compaction, direct isolation and package entry loading. The host materialization fixture models MC's public pending-flag protocol and asserts provider-visible transformed messages, not merely event ordering. Complementary peer-owned actual `executeCtxFlush`/registered context-handler tests pass (154 tests in MC's context-handler.test.ts), proving pending drop/history materialization independently. Together these establish the scoped flush claim; **they are not a single-process deployed-plugin end-to-end smoke**. Deployment/live credentials have not been activated or tested.
+Tests use actual Pi 1.1.0 AgentSession/ModelRuntime with deterministic fake providers, including terminal quota recovery, native transient retry, tool continuation/no replay, capacity requirements, JSON branch restore/fork/compaction, direct isolation and package entry loading. The host materialization fixture models MC's model-change pending flag and asserts provider-visible transformed messages, not merely event ordering. Complementary peer-owned actual `executeCtxFlush`/registered context-handler tests pass (154 tests in MC's context-handler.test.ts), proving pending drop/history materialization independently. **They are not a single-process deployed-plugin end-to-end smoke**. Deployment/live credentials have not been activated or tested.
 
 Deferred: final-effective-context late preparation/re-route host seam, correlated MC requests, provider/account-specific health granularity. Rollback: unload this package and select a physical model directly; credentials are unchanged.
 

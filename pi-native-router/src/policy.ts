@@ -120,7 +120,7 @@ export class Health {
     try { return run(); } catch (error) { this.onDegrade(error); return fallback; }
   }
 }
-export interface CacheActivity { logical: string; physical: string; at: number; consumedAt?: number }
+export interface CacheActivity { logical: string; physical: string; at: number }
 export interface State {
   version: 1;
   physical: string;
@@ -141,12 +141,9 @@ export function restore(raw: unknown): State | undefined {
   if (![s.retries, s.transitions, s.recoveries].every(n => Number.isSafeInteger(n) && n >= 0)) return;
   if (s.cacheActivity !== undefined) {
     const activity = s.cacheActivity;
-    if (!activity || typeof activity.logical !== "string" || !activity.logical || typeof activity.physical !== "string" || !activity.physical || !Number.isSafeInteger(activity.at) || activity.at < 0 || (activity.consumedAt !== undefined && (!Number.isSafeInteger(activity.consumedAt) || activity.consumedAt < activity.at))) return;
+    if (!activity || typeof activity.logical !== "string" || !activity.logical || typeof activity.physical !== "string" || !activity.physical || !Number.isSafeInteger(activity.at) || activity.at < 0) return;
   }
   return s;
-}
-export function cacheExpiry(activity: CacheActivity | undefined, logical: string, physical: string, ttl: number | undefined, now: number): boolean {
-  return ttl !== undefined && activity?.logical === logical && activity.physical === physical && activity.consumedAt !== activity.at && now >= activity.at && now - activity.at >= ttl;
 }
 export interface Resolved { candidate: Candidate; model: Model<Api> }
 /**
