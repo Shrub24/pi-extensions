@@ -63,7 +63,6 @@ test("a snapshot marks the never-certified restored capture and omits the mark o
 	const outstanding = result.snapshot.outstanding;
 	expect(outstanding).toHaveLength(2);
 	expect(outstanding[0]).toMatchObject({ taskId: "bg-910", state: "awaiting-result-review" });
-	expect(outstanding[0]?.reason).toContain("awaiting an actual result handoff");
 	expect(outstanding[1]).toMatchObject({ taskId: "bg-911", state: "awaiting-result-review" });
 	expect(outstanding[1]?.reason).toContain("never certified");
 

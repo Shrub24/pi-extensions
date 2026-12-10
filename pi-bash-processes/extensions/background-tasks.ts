@@ -328,10 +328,22 @@ export default function backgroundTasks(pi: ExtensionAPI): void {
 	 * `null` and records nothing. Written once — the first actual handoff
 	 * stands (`delivered` and `error` never overwrite each other) — and
 	 * durable, so a restart cannot un-resolve a result that was already handed
-	 * over. Deliberately separate from `acknowledgeCompletion`: a host wake is
-	 * notification, not settlement. Never applies to a running task: running
+	 * over. Deliberately separate from `acknowledgeCompletion`, which a wake
+	 * fulfils when it is sent; resolution waits for the wake to reach the
+	 * model. Never applies to a running task: running
 	 * work is inspected, not resolved.
 	 */
+	/** Task ids whose completion a wake message carried: a single exit wake or a grouped one. */
+	const exitWakeTaskIds = (details: unknown): string[] => {
+		if (!details || typeof details !== "object") return [];
+		const wake = details as { eventType?: unknown; grouped?: unknown; task?: { id?: unknown }; tasks?: unknown };
+		if (wake.eventType === "exit" && typeof wake.task?.id === "string") return [wake.task.id];
+		if (wake.grouped === true && wake.eventType === undefined && Array.isArray(wake.tasks)) {
+			return wake.tasks.flatMap((task) => typeof (task as { id?: unknown })?.id === "string" ? [(task as { id: string }).id] : []);
+		}
+		return [];
+	};
+
 	const recordResultResolution = (task: ManagedTask, kind: "delivered" | "error" | null): boolean => {
 		if (kind === null) return false;
 		if (task.status === "running") return false;
@@ -415,7 +427,7 @@ export default function backgroundTasks(pi: ExtensionAPI): void {
 			classification.outstanding.push({
 				taskId: task.id,
 				state: "awaiting-result-review",
-				reason: "terminal capture ready; awaiting an actual result handoff (tasks 2.2) — a host wake or an inspection does not resolve it",
+				reason: "terminal capture ready; its completion has not reached the model yet",
 			});
 		}
 		return classification;
@@ -3086,6 +3098,17 @@ export default function backgroundTasks(pi: ExtensionAPI): void {
 	});
 	// Run state only chooses the batch window. A run Pi starts without
 	// `before_agent_start` (a queued follow-up, a trigger-turn wake) is still a run.
+	// A completion wake that entered the model's context is the result's
+	// delivery: it carries the exit code and output tail, and `get` only reads
+	// more. A wake still queued (or dropped at shutdown) delivers nothing.
+	pi.on("message_end", (event) => {
+		const message = event.message as { role?: string; customType?: string; details?: unknown };
+		if (message.role !== "custom" || message.customType !== BG_MESSAGE_TYPE) return;
+		for (const id of exitWakeTaskIds(message.details)) {
+			const task = tasks.get(id);
+			if (task) recordResultResolution(task, resultResolutionForDelivery(observeTaskResult(task)));
+		}
+	});
 	pi.on("agent_start", () => { runInFlight = true; });
 	pi.on("turn_start", () => { runInFlight = true; });
 	pi.on("before_agent_start", (_event, ctx) => {

@@ -16897,7 +16897,7 @@ export default function (pi: ExtensionAPI): void {
     if (resultError && freshResponse) {
       const detail = (responseValidation?.diagnostics ?? [])
         .slice(0, 4)
-        .map((item) => `- ${item.field}: ${item.message}`)
+        .map((item) => `- ${item.field}: ${item.message}${item.path ? ` (${item.path})` : ""}`)
         .join("\n");
       if (
         requestCorrection(

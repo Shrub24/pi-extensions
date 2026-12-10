@@ -7,15 +7,19 @@ Keep managed worker assignments alive while their background work or result revi
 
 ### Requirement: Assignment-scoped outstanding work
 
-Outstanding work SHALL belong to an exact worker session and assignment. It SHALL include running processes, unfinished output capture and terminal results not yet resolved through an explicit result handoff. A delivered completion notification alone MUST NOT resolve work. Work from a completed assignment MUST NOT become work of a later assignment.
+Outstanding work SHALL belong to an exact worker session and assignment. It SHALL include running processes, unfinished output capture and terminal results whose completion has not yet reached the worker's model. A completion notification resolves a certified result once it enters the model's context; one that is only queued, or dropped at shutdown, MUST NOT resolve work. Work from a completed assignment MUST NOT become work of a later assignment.
 
 #### Scenario: Exit before result readiness
 - **WHEN** a process exits but its output capture is still flushing
 - **THEN** its assignment remains outstanding and cannot settle
 
-#### Scenario: Notification without retrieval
-- **WHEN** a terminal result's completion notification has been delivered but its result has not been handed over
+#### Scenario: Notification queued but not yet read
+- **WHEN** a terminal result's completion notification has been sent but has not entered the model's context
 - **THEN** the task remains outstanding for assignment settlement
+
+#### Scenario: Notification read without retrieval
+- **WHEN** a certified terminal result's completion notification enters the model's context
+- **THEN** the result is resolved as delivered without a separate retrieval
 
 #### Scenario: Reused worker
 - **WHEN** a worker accepts a later assignment after its earlier assignment resolved

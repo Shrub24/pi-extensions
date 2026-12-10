@@ -77,7 +77,7 @@ test(
 	expect(records.some((record) => record.id === ownedId), "the unread assignment-owned result survived the bound").toBe(true);
 	expect((await listed(ownedId))?.resultResolution, "eviction attempts never record a resolution").toBeUndefined();
 	expect(outstandingOf("req-retain"), "the provider still counts the preserved evidence").toStrictEqual([
-		{ taskId: ownedId, state: "awaiting-result-review", reason: expect.stringContaining("awaiting an actual result handoff") },
+		{ taskId: ownedId, state: "awaiting-result-review", reason: expect.any(String) },
 	]);
 
 	// Retrieval still retires it, and the prunable bound applies again.

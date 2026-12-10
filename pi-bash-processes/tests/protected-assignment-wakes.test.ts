@@ -175,7 +175,7 @@ test("protect does not duplicate a wake that was already delivered before it", a
 	const snapshot = queryBackgroundWorkSnapshot(host.events, scope("req-g"));
 	if (snapshot.state !== "ready") throw new Error(`expected ready with the consumed result still outstanding, received ${JSON.stringify(snapshot)}`);
 	expect(snapshot.snapshot.outstanding, "the consumed wake still reports awaiting-result-review").toStrictEqual([
-		{ taskId: id, state: "awaiting-result-review", reason: expect.stringContaining("awaiting an actual result handoff") },
+		{ taskId: id, state: "awaiting-result-review", reason: expect.any(String) },
 	]);
 	// A finished result of an earlier request no longer locks out the next bind:
 	// it is carried into the new assignment and stays outstanding there.

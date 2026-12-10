@@ -142,13 +142,14 @@ first. Resolved tasks are history: they neither block a later bind nor re-enter
 any snapshot.
 
 A task leaves `outstanding` only through a durable result resolution: a
-certified result that actually reached the worker — a terminal tool
-`get`/`stop`/`wait`/foreground delivery or a declared-CLI receipt
+certified result that actually reached the worker — its completion wake
+entering the model's context (Pi's `message_end` for that wake), a terminal
+tool `get`/`stop`/`wait`/foreground delivery or a declared-CLI receipt
 (`resultResolution: "delivered"`) — or an unrecoverable capture error that was
 actually handed over (`"error"`, confirmed by the CLI's error receipt).
-Host wakes, `list`/`log` inspection and failed handoffs (an early pipe
-closure) resolve nothing: a notified-but-unretrieved terminal task stays
-`awaiting-result-review`. An observation taken while the 250 ms output flush
+A wake that is only queued, or dropped at shutdown, the idle result-review
+reminder, `list`/`log` inspection and failed handoffs (an early pipe closure)
+resolve nothing: such a terminal task stays `awaiting-result-review`. An observation taken while the 250 ms output flush
 is still settling is not a result at all: it records nothing until the
 capture certifies — or fails as an `error` — so a flushing inspection is
 never delivered as a result.

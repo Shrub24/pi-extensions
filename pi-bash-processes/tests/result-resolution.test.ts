@@ -154,7 +154,7 @@ test("an unrecoverable capture error delivered through the tool and the CLI reso
 	expect((await listed("bg-903"))?.exitNotified).toBe(false);
 });
 
-test("a delivered host wake never resolves the result; the retrieval does", async () => {
+test("a completion wake resolves the result once it reaches the model, not when it is sent", async () => {
 	expect(bindBackgroundWorkAssignment(host.events, scope("req-n"))).toStrictEqual({ state: "bound" });
 	await host.dispatch("before_agent_start");
 	const spawned = await bgTask().execute("resolution-notify", { action: "spawn", command: "printf 'notified-run\\n'" });
@@ -167,14 +167,15 @@ test("a delivered host wake never resolves the result; the retrieval does", asyn
 	for (let waited = 0; waited < 5_000 && exits().length === 0; waited += 10) await Bun.sleep(10);
 	expect(exits().length, "the mid-run completion is delivered exactly once").toBe(1);
 	expect(JSON.stringify(exits()[0]), "the wake names its task").toContain(id);
-	expect((await listed(id))?.exitNotified, "the wake is acknowledged as delivered").toBe(true);
-	expect((await listed(id))?.resultResolution, "a host wake is notification, not settlement").toBeUndefined();
-	expect(outstandingOf("req-n"), "the notified terminal result is still outstanding").toStrictEqual([
-		{ taskId: id, state: "awaiting-result-review", reason: expect.stringContaining("awaiting an actual result handoff") },
+	expect((await listed(id))?.exitNotified, "the wake is acknowledged as sent").toBe(true);
+	expect((await listed(id))?.resultResolution, "a wake still queued has delivered nothing").toBeUndefined();
+	expect(outstandingOf("req-n"), "the queued result is still outstanding").toStrictEqual([
+		{ taskId: id, state: "awaiting-result-review", reason: expect.any(String) },
 	]);
 
-	await bgTask().execute("resolution-notify-get", { action: "get", id });
-	expect((await listed(id))?.resultResolution, "the certified retrieval resolves it").toBe("delivered");
+	// Pi emits message_end when the queued wake enters the model's context.
+	await host.dispatch("message_end", { type: "message_end", message: { role: "custom", ...(exits()[0]![0] as object) } });
+	expect((await listed(id))?.resultResolution, "the wake that reached the model delivered it").toBe("delivered");
 	expect(outstandingOf("req-n")).toStrictEqual([]);
 });
 
@@ -221,7 +222,7 @@ test("a failed CLI handoff stays unresolved; a completed read resolves", async (
 	expect(piped.output, "the failure is reported as a pipe failure").toContain("epipe");
 	expect((await listed(id))?.resultResolution, "a failed handoff resolves nothing").toBeUndefined();
 	expect(outstandingOf("req-n"), "the assignment still waits for the real result").toStrictEqual([
-		{ taskId: id, state: "awaiting-result-review", reason: expect.stringContaining("awaiting an actual result handoff") },
+		{ taskId: id, state: "awaiting-result-review", reason: expect.any(String) },
 	]);
 
 	// The same read, completed, is the actual delivery. The provider-change
@@ -348,4 +349,28 @@ test("a foreground result whose log can never settle is delivered as an error", 
 	} finally {
 		unblock();
 	}
+});
+
+test("a grouped completion wake that reaches the model delivers every task it names", async () => {
+	expect(bindBackgroundWorkAssignment(host.events, scope("req-g"))).toStrictEqual({ state: "bound" });
+	const ids: string[] = [];
+	for (const n of [1, 2]) {
+		const spawned = await bgTask().execute(`resolution-group-${n}`, { action: "spawn", command: `printf 'grouped-${n}\\n'` });
+		ids.push((spawned.details.task as { id: string }).id);
+	}
+	for (const id of ids) await host.settledTask(id);
+	const wake = {
+		role: "custom",
+		customType: (host.messages[0]![0] as { customType: string }).customType,
+		details: { grouped: true, tasks: ids.map((id) => ({ id })) },
+	};
+	await host.dispatch("message_end", { type: "message_end", message: wake });
+	for (const id of ids) expect((await listed(id))?.resultResolution).toBe("delivered");
+
+	// The idle reminder is advice, not a delivery of any result.
+	const spawned = await bgTask().execute("resolution-review", { action: "spawn", command: "printf 'review\\n'" });
+	const reviewId = (spawned.details.task as { id: string }).id;
+	await host.settledTask(reviewId);
+	await host.dispatch("message_end", { type: "message_end", message: { ...wake, details: { eventType: "result-review", grouped: true, tasks: [{ id: reviewId }] } } });
+	expect((await listed(reviewId))?.resultResolution).toBeUndefined();
 });
