@@ -6,8 +6,11 @@
 // into the plugin's node_modules. The projected manifest beside the lock is what importNpmLock
 // reads, so the resolution and the declaration cannot disagree.
 //
-// `--check` regenerates and fails if a committed lock differs, which is how CI keeps them honest.
-// Regeneration needs the registry; the build does not.
+// `--check` re-resolves each plugin from its committed lock and fails if the result differs, which
+// is how CI keeps them honest. Seeding the lock keeps npm on the versions it already pins, so a
+// new upstream release that still satisfies the manifest does not fail the check; a dependency
+// change the lock no longer satisfies does. Regeneration starts empty and takes the newest
+// matching versions. Both need the registry; the build does not.
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -46,6 +49,8 @@ const generate = (name) => {
   const workdir = mkdtempSync(join(tmpdir(), `${name}-lock-`));
   try {
     writeFileSync(join(workdir, "package.json"), `${JSON.stringify(projected, null, 2)}\n`);
+    const committed = join(locksRoot, name, "package-lock.json");
+    if (check && existsSync(committed)) writeFileSync(join(workdir, "package-lock.json"), readFileSync(committed));
     execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts"], {
       cwd: workdir,
       stdio: ["ignore", "ignore", "inherit"],
