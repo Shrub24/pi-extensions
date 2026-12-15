@@ -2406,7 +2406,7 @@ export default function backgroundTasks(pi: ExtensionAPI): void {
 
 	const runManagedBash = async (
 		toolCallId: string,
-		params: { command?: unknown; timeout?: unknown },
+		params: { command?: unknown; timeout?: unknown; title?: string },
 		signal: AbortSignal | undefined,
 		ctx: ExtensionContext,
 		onUpdate?: (partial: AgentToolResult<unknown>) => void,
@@ -2426,6 +2426,8 @@ export default function backgroundTasks(pi: ExtensionAPI): void {
 			notifyOnExit: true,
 			origin: "managed-bash",
 			timeoutSeconds,
+			// The agent's stated intent names the task where a list shows it.
+			...(params.title ? { title: params.title } : {}),
 		});
 		foregroundCalls.set(toolCallId, task);
 		const onAbort = () => {
@@ -3264,8 +3266,9 @@ export default function backgroundTasks(pi: ExtensionAPI): void {
 		})),
 		outputSchema: BASH_OUTPUT_SCHEMA,
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
+			const intent = getIntent(params);
 			params = intentPrepare("bash", "Running the command", activeCtx?.cwd)(params as Record<string, unknown>) as typeof params;
-			const args = params as { command?: unknown; timeout?: unknown };
+			const args = { ...(params as { command?: unknown; timeout?: unknown }), ...(intent ? { title: intent } : {}) };
 			if (codemodeCallIds.has(toolCallId)) return runScriptBash(toolCallId, args, signal, onUpdate as never, ctx);
 			return runManagedBash(
 				toolCallId,

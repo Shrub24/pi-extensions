@@ -93,3 +93,9 @@ test("a managed task can query the endpoint while it runs, and still complete", 
 	expect(logText).toContain(`pi-bash-processes: task=${target.id}`);
 	expect(logText).toContain(query.id);
 });
+
+test("a managed command is named by the intent its caller stated", async () => {
+	await bash().execute("managed-intent", { command: "true", intent: "Check the build output" }, undefined, undefined, host.ctx);
+	const listed = await bgTask().execute("managed-intent-list", { action: "list" });
+	expect(listed.content[0]?.text ?? "").toContain("Check the build output");
+});

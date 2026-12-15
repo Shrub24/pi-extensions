@@ -23,6 +23,7 @@ export const RECONNECT_MAX_MS = 30_000;
 export type BusTask = {
 	id: string;
 	state: TaskPhase;
+	title?: string;
 	command?: string;
 	cwd?: string;
 	pid?: number;
@@ -33,9 +34,9 @@ export type BusTask = {
 };
 
 export type BusSourceTask = PaneFactTask &
-	Pick<BackgroundTaskSnapshot, "command" | "cwd" | "pid" | "lastOutputAt" | "outputBytes" | "exitCode">;
+	Pick<BackgroundTaskSnapshot, "title" | "command" | "cwd" | "pid" | "lastOutputAt" | "outputBytes" | "exitCode">;
 
-/** Radar's obligation 6: `command` and `cwd` are bounded, being the only sensitive fields sent. */
+/** Radar's obligation 6: `title`, `command` and `cwd` are bounded, being the only sensitive fields sent. */
 export const MAX_CONTENT_CHARS = 256;
 
 /**
@@ -48,7 +49,10 @@ export function busTasks(tasks: readonly BusSourceTask[]): BusTask[] {
 		return {
 			id: task.id,
 			state,
-			// The row's only human-useful content. Bounded per Radar's obligation 6.
+			// What the task is for, then what it runs: a row's human-useful
+			// content. Bounded per Radar's obligation 6. A title that only
+			// repeats the command says nothing more, so it is not sent.
+			...(task.title && task.title !== task.command ? { title: task.title.slice(0, MAX_CONTENT_CHARS) } : {}),
 			...(task.command ? { command: task.command.slice(0, MAX_CONTENT_CHARS) } : {}),
 			...(task.cwd ? { cwd: task.cwd.slice(0, MAX_CONTENT_CHARS) } : {}),
 			// A pid is only meaningful while the process is alive.
@@ -116,6 +120,7 @@ const sameList = (a: readonly BusTask[], b: readonly BusTask[]): boolean =>
 	sameShape(a, b) &&
 	a.every(
 		(task, index) =>
+			task.title === b[index]!.title &&
 			task.command === b[index]!.command &&
 			task.cwd === b[index]!.cwd &&
 			task.pid === b[index]!.pid &&

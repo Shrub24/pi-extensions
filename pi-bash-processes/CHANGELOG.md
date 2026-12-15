@@ -4,6 +4,8 @@
 
 ### Unreleased
 
+- The Radar bus publishes each task's `title` (bounded like `command`; omitted when it only repeats the command), and a managed `bash` command takes its caller's `intent` as its title, so Radar can label a task row by what it is for rather than by its command.
+
 - A bash command inside its foreground window is no longer drawn as a background task row. The call row carries the head and the live status of the task the call spawned (`running · 2s · 40 lines`), and the partial result streamed into the row is its output tail only; the task row is used once the command outlives the foreground window and actually yields.
 
 - A task's output-dedupe hash is dropped with the task, and the whole map is cleared with the task list at a session boundary. Left behind, it held one entry per bash call for the life of the process, and a dedupe key a later task reused could be compared against an unrelated task's hash.

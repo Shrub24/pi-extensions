@@ -90,7 +90,7 @@ test("the unresolved tasks are projected in the bus's vocabulary with absent fie
 	]);
 });
 
-test("command and cwd are sent bounded, and no log path can reach a line", () => {
+test("title, command and cwd are sent bounded, and no log path can reach a line", () => {
 	const source = {
 		...task("bg-1"),
 		command: "curl -H 'token: hunter2'",
@@ -102,12 +102,16 @@ test("command and cwd are sent bounded, and no log path can reach a line", () =>
 	const sent = JSON.parse(line).tasks[0];
 	expect(sent.command).toBe("curl -H 'token: hunter2'");
 	expect(sent.cwd).toBe("/home/me/secret");
-	expect(Object.keys(sent).sort()).toEqual(["command", "cwd", "id", "output_bytes", "pid", "started_at", "state"]);
+	expect(sent.title).toBe("hunter2");
+	expect(Object.keys(sent).sort()).toEqual(["command", "cwd", "id", "output_bytes", "pid", "started_at", "state", "title"]);
 	// Radar's obligation 6 bounds both, and a log path is never a field.
 	expect(line).not.toContain("hunter2.log");
-	const long = busTasks([{ ...task("bg-1"), command: "x".repeat(400), cwd: "/" + "y".repeat(400) } as BusSourceTask]);
+	const long = busTasks([{ ...task("bg-1"), title: "t".repeat(400), command: "x".repeat(400), cwd: "/" + "y".repeat(400) } as BusSourceTask]);
+	expect(long[0]!.title).toHaveLength(256);
 	expect(long[0]!.command).toHaveLength(256);
 	expect(long[0]!.cwd).toHaveLength(256);
+	// A title that only repeats the command adds nothing, so it is not sent.
+	expect(busTasks([{ ...task("bg-1"), title: "make", command: "make" } as BusSourceTask])[0]!.title).toBeUndefined();
 	// A task without them omits them rather than sending an empty or null value.
 	expect(Object.keys(busTasks([task("bg-1")])[0]!).sort()).toEqual(["id", "output_bytes", "pid", "started_at", "state"]);
 });
