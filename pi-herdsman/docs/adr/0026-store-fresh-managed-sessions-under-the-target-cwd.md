@@ -2,10 +2,10 @@
 
 ## Decision
 
-A fresh managed launch adds `--session-dir <target-cwd>/.pi/sessions/children`.
-Every other launch that continues an existing session — `agent_continue`, a
-retained worker's reuse, lost-session recovery, an owner-side restart — passes the
-exact saved `--session <path>` and adds no session directory.
+Every managed launch adds `--session-dir <target-cwd>/.pi/sessions/children`,
+including one that continues an existing session (`agent_continue`, an
+owner-side restart). Radar resumes that session by id, appending `--session <id>`,
+and the session file stays where it was created.
 
 ## Rationale
 
@@ -24,6 +24,11 @@ as its own children instead of accumulating a level per generation.
 `--session-dir` outranks both `PI_CODING_AGENT_SESSION_DIR` and the `sessionDir`
 setting, so one operator-level setting and one launch flag express both halves of
 the layout; no second configuration source has to agree with them.
+
+A resumed launch carries the directory too because Pi looks a session id up only
+in its session directory: without it, Pi searches the operator's default
+directory and the child exits with `No session found`. Radar records the session
+id, not its path, so the directory is what makes the id resolve.
 
 A resumed session keeps its exact path because the ownership record, not the
 directory, is what authorizes continuation. Rehoming a continued session would

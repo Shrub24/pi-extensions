@@ -2519,9 +2519,9 @@ test("session continuation starts a new agent generation with current prompt con
       realFs.realpathSync(session.path),
     );
     assert.equal(
-      launched[0].args.includes("--session-dir"),
-      false,
-      "a saved session is resumed by exact path and never rehomed",
+      launched[0].args[launched[0].args.indexOf("--session-dir") + 1],
+      resolve(session.cwd, ".pi", "sessions", "children"),
+      "a resumed session is looked up in the managed session directory",
     );
     for (const path of promptLaunchPaths(launched[0].args))
       assert.equal(realFs.existsSync(path), false, `prompt leaked: ${path}`);
@@ -2741,9 +2741,9 @@ test("a local child session is continued by its exact path without rehoming", as
       "the saved local file is resumed where it is",
     );
     assert.equal(
-      launched[0]!.args.includes("--session-dir"),
-      false,
-      "the new-layout directory never rewrites a saved path",
+      launched[0]!.args[launched[0]!.args.indexOf("--session-dir") + 1],
+      resolve(session.cwd, ".pi", "sessions", "children"),
+      "the saved session is looked up where it is stored",
     );
     assert.equal(result.details.session_id, session.id);
   } finally {

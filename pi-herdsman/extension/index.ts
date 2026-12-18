@@ -3653,17 +3653,16 @@ function prepareManagedWorkerLaunch(
       commonChildExtensions,
       resolvedSkills: skillResolution.advertised,
     });
-    // A fresh managed session is stored in its target cwd's child directory, so
+    // A managed session is stored in its target cwd's child directory, so
     // operator JSONL files stay pickable without one subdirectory per worker.
     // Storage follows the target cwd rather than delegation depth or the parent
     // session path, so a managed parent adds no `children/children` level. A
-    // resumed session instead keeps its exact saved `--session` path and is
-    // never rehomed.
-    if (!inputs.resumed)
-      launchArgs.push(
-        "--session-dir",
-        resolve(inputs.cwd, ".pi", "sessions", "children"),
-      );
+    // resumed launch passes the same directory: Radar resumes by session id, and
+    // Pi looks an id up only in its session directory.
+    launchArgs.push(
+      "--session-dir",
+      resolve(inputs.cwd, ".pi", "sessions", "children"),
+    );
     // A retained process keeps the launch configuration it started with, so
     // reuse compares this fingerprint with the then-current definition.
     const launchFingerprint = agentLaunchFingerprint(
