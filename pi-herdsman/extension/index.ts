@@ -2131,6 +2131,11 @@ function samePersistedSessionPath(
   }
 }
 
+/** What a parent can do when a saved session can no longer be resumed. */
+const MISSING_SESSION_NEXT_ACTION =
+  "If the saved session file is gone, start a fresh agent with agent_delegate, " +
+  "carrying the prior result in its brief, or abandon this agent with agent_close.";
+
 function assignmentSessionSelector(
   ctx: ExtensionContext,
   raw: string,
@@ -2169,6 +2174,7 @@ function assignmentSessionSelector(
       "invalid_request",
       error instanceof Error ? error.message : String(error),
       "continue",
+      { nextAction: MISSING_SESSION_NEXT_ACTION },
     );
   }
 }
@@ -2314,6 +2320,9 @@ function ownedAssignmentChildren(
 function openOwnedAssignmentSession(
   child: OwnedAssignmentSession,
 ): SessionManager | undefined {
+  // A missing or empty file has nothing to resume, whatever opening it would do.
+  if (!persistedTranscriptReady({ piSessionId: child.id, piSessionFile: child.path }))
+    return undefined;
   const manager = SessionManager.open(child.path);
   if (manager.getSessionId() !== child.id) return undefined;
   let identity: AgentSessionIdentity;
@@ -2463,7 +2472,8 @@ export function resolveAssignmentSession(
           "continue",
           {
             nextAction:
-              "Use the exact session id or path recorded with the agent's result and confirm the saved session file still exists.",
+              "Use the exact session id or path recorded with the agent's result. " +
+              MISSING_SESSION_NEXT_ACTION,
           },
         );
       const header = manager.getHeader();
@@ -3509,10 +3519,12 @@ function prepareManagedWorkerLaunch(
     workspaceId: string;
     briefProfile: BriefProfile;
     allowedAgentDefinitions: string[];
-    resumed: boolean;
+    /** The saved session file a resumed launch continues; absent for a fresh one. */
+    resumedSessionFile: string | undefined;
   },
 ): ManagedWorkerLaunchPlan {
   const { pi, operation, definition } = inputs;
+  const resumed = inputs.resumedSessionFile !== undefined;
   // The operator's own environment chooses the child binary. A value that names
   // no executable refuses the launch here, before a pane or process exists.
   const childCommand = resolveChildCommand();
@@ -3579,7 +3591,7 @@ function prepareManagedWorkerLaunch(
     );
     const requestedModel =
       configuredModel(definition.frontmatter)?.trim() ||
-      (!inputs.resumed && ctx.model ? modelToken(ctx.model) : undefined);
+      (!resumed && ctx.model ? modelToken(ctx.model) : undefined);
     const requestedVirtual = (ctx.modelRegistry?.getAll?.() ?? []).find(
       (model) =>
         model.api === "pi-virtual" &&
@@ -3590,7 +3602,7 @@ function prepareManagedWorkerLaunch(
     const childModel = resolveChildModel({
       configured: configuredModel(definition.frontmatter),
       inherited:
-        !inputs.resumed && ctx.model
+        !resumed && ctx.model
           ? { provider: ctx.model.provider, token: modelToken(ctx.model) }
           : undefined,
       isForeignProvider: (providerId) => registeredProviderIds.has(providerId),
@@ -3648,20 +3660,22 @@ function prepareManagedWorkerLaunch(
       cwd: inputs.cwd,
       managedAgent: true,
       approveProject: inputs.projectTrusted && sameCwd(inputs.cwd, ctx.cwd),
-      ...(!inputs.resumed ? { inheritedThinking: pi.getThinkingLevel() } : {}),
+      ...(!resumed ? { inheritedThinking: pi.getThinkingLevel() } : {}),
       modelDecision: childModel,
       commonChildExtensions,
       resolvedSkills: skillResolution.advertised,
     });
-    // A managed session is stored in its target cwd's child directory, so
+    // A fresh managed session is stored in its target cwd's child directory, so
     // operator JSONL files stay pickable without one subdirectory per worker.
     // Storage follows the target cwd rather than delegation depth or the parent
     // session path, so a managed parent adds no `children/children` level. A
-    // resumed launch passes the same directory: Radar resumes by session id, and
-    // Pi looks an id up only in its session directory.
+    // resumed launch passes the directory its saved file is in: Radar resumes by
+    // session id, and Pi looks an id up only in its session directory.
     launchArgs.push(
       "--session-dir",
-      resolve(inputs.cwd, ".pi", "sessions", "children"),
+      inputs.resumedSessionFile !== undefined
+        ? dirname(inputs.resumedSessionFile)
+        : resolve(inputs.cwd, ".pi", "sessions", "children"),
     );
     // A retained process keeps the launch configuration it started with, so
     // reuse compares this fingerprint with the then-current definition.
@@ -3681,7 +3695,7 @@ function prepareManagedWorkerLaunch(
       model: childModel.kind === "use" ? childModel.model : null,
       thinking:
         configuredThinking(definition) ??
-        (inputs.resumed ? undefined : pi.getThinkingLevel()) ??
+        (resumed ? undefined : pi.getThinkingLevel()) ??
         null,
     };
   } catch (error) {
@@ -6582,7 +6596,18 @@ async function launchRadarChild(
         runId,
         mailbox,
       });
-    fail("pane_not_ready", outcome.message, operation);
+    fail("pane_not_ready", outcome.message, operation, {
+      ...(outcome.kind === "failed"
+        ? {
+            nextAction:
+              input.continues !== undefined || input.restartSubject !== undefined
+                ? "Nothing is running for this launch and the saved session is unchanged. " +
+                  "Retry once the cause is fixed, start a fresh agent with " +
+                  "agent_delegate carrying the prior result in its brief, or abandon it with agent_close."
+                : "Nothing is running for this launch; it can be retried.",
+          }
+        : {}),
+    });
   }
   // The subject and pane Radar granted are durable before anything waits on the
   // child's own state, so a reload in that window reads the exact child.
@@ -6673,6 +6698,15 @@ async function restartIdleManagedWorker(
       "restart",
       { ids },
     );
+  // Checked before Radar stops the worker: a relaunch that cannot find its
+  // session would end an idle worker and start nothing.
+  if (!persistedTranscriptReady(state))
+    fail(
+      "invalid_request",
+      `${label}'s saved session is unavailable: ${state.piSessionFile ?? "no session file is recorded"} is missing or empty, so it cannot be restarted. Close it and give its work to a fresh agent.`,
+      "restart",
+      { ids },
+    );
   const definitionName = stateAgentDefinition(state);
   const definition = (await contextAgentDefinitions(ctx)).definitions.find(
     (candidate) => candidate.name === definitionName,
@@ -6750,7 +6784,7 @@ async function restartIdleManagedWorker(
       )
         ? (targetDefinition.frontmatter.agents ?? [])
         : [],
-      resumed: true,
+      resumedSessionFile: state.piSessionFile,
     });
     if (!launchPlan.ok) {
       removePromptSnapshots(launchPlan.promptPaths);
@@ -8514,7 +8548,7 @@ async function actionUnsafe(
           allowedAgentDefinitions: delegationEnabled
             ? (effectiveDefinition.frontmatter.agents ?? [])
             : [],
-          resumed: resumed !== undefined,
+          resumedSessionFile: resumed?.path,
         });
         promptPaths = launchPlan.promptPaths;
         if (!launchPlan.ok) {

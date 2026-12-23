@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { beforeEach, test } from "node:test";
 import {
   DEFAULT_PI_SESSION_ID, LEAD_SESSION_ID, PI_AGENTS_DIR, PI_AGENT_ROOT, WORKSPACE,
@@ -75,6 +75,45 @@ test("agent_continue asks Radar to continue the released child by its subject", 
     "the child loads the shared Radar baseline, even when optional extensions are disabled");
 });
 
+test("agent_continue resumes the session from the directory its saved file is in", async (t) => {
+  const worker = await releasedWorker(t, true);
+  await worker.tool.execute("call", { session: worker.session.path, task: testBrief("resume") },
+    undefined, undefined, worker.ctx);
+  const launch = radarDaemon.spawns.at(-1)!;
+  assert.equal(launch.continues, worker.subject);
+  // Radar appends `--session <id>`, which Pi resolves only in its session directory.
+  assert.equal(
+    realFs.realpathSync(launch.argv[launch.argv.indexOf("--session-dir") + 1]!),
+    realFs.realpathSync(dirname(worker.session.path)),
+  );
+});
+
+test("a continue whose launch fails tells the parent how to recover", async (t) => {
+  const worker = await releasedWorker(t, true);
+  radarDaemon.options.refuseSpawn = { code: "refused", message: "the launch's process exited before it presented" };
+  t.after(() => { delete radarDaemon.options.refuseSpawn; });
+  const result = await worker.tool.execute("call", { session: worker.session.path, task: testBrief("resume") },
+    undefined, undefined, worker.ctx);
+  assert.equal(result.details.ok, false, JSON.stringify(result.details));
+  assert.match(result.details.error.message, /exited before it presented/);
+  assert.match(result.details.error.nextAction, /agent_delegate/);
+  assert.match(result.details.error.nextAction, /agent_close/);
+});
+
+test("a continue whose saved session file is gone is refused before any launch", async (t) => {
+  const worker = await releasedWorker(t, true);
+  realFs.rmSync(worker.session.path);
+  const before = radarDaemon.spawns.length;
+  // Named by its path or by its id, the missing file is found before Radar is asked.
+  for (const session of [worker.session.path, worker.session.id]) {
+    const result = await worker.tool.execute("call", { session, task: testBrief("resume") },
+      undefined, undefined, worker.ctx);
+    assert.equal(result.details.ok, false, JSON.stringify(result.details));
+    assert.match(result.details.error.nextAction, /agent_delegate/, session);
+  }
+  assert.equal(radarDaemon.spawns.length, before, "no launch is attempted");
+});
+
 test("a configured worker extension set replaces the extension files, and the agent dir stays the child's", async (t) => {
   const environment = globalThis.process.env;
   const previous = environment.PI_HERDSMAN_CHILD_EXTENSIONS;
@@ -129,6 +168,31 @@ test("an idle worker restart uses Radar restart, never close or continue", async
     assert.equal(radarDaemon.closes.size, 0, "no pre-close");
     assert.equal(radarDaemon.spawns.at(-1)!.continues, undefined, "no continuation fallback");
     assert.equal(radarDaemon.spawns.at(-1)!.subject_id, worker.subject, "the subject survives restart");
+  } finally { radarDaemon.client.restart = restart; }
+});
+
+test("a restart whose saved session file is gone stops nothing and launches nothing", async (t) => {
+  const worker = await releasedWorker(t, true, true);
+  realFs.rmSync(worker.session.path);
+  const restart = radarDaemon.client.restart;
+  let restarted = false;
+  radarDaemon.client.restart = async (request) => {
+    restarted = true;
+    return restart(request);
+  };
+  try {
+    const requestId = randomUUID();
+    const request = { version: 1 as const, requestId, operation: "restart" as const,
+      agent: worker.name, runId: worker.state.runId,
+      confirmation: { operation: "restart" as const, label: worker.name, runId: worker.state.runId },
+      requestedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 30000).toISOString(),
+      requester: "agent-radar" };
+    assert.ok(writeControlRequest(request, LEAD_SESSION_ID).ok);
+    await t.waitFor(() => assert.ok(readControlResult(controlDirectory(LEAD_SESSION_ID), requestId)), { timeout: 5000 });
+    const result = readControlResult(controlDirectory(LEAD_SESSION_ID), requestId)!;
+    assert.equal(result.outcome, "refused", JSON.stringify(result));
+    assert.match(result.message, /saved session is unavailable/);
+    assert.equal(restarted, false, "Radar is never asked to stop the worker");
   } finally { radarDaemon.client.restart = restart; }
 });
 

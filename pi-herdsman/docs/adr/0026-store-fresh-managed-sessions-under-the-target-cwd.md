@@ -2,10 +2,11 @@
 
 ## Decision
 
-Every managed launch adds `--session-dir <target-cwd>/.pi/sessions/children`,
-including one that continues an existing session (`agent_continue`, an
-owner-side restart). Radar resumes that session by id, appending `--session <id>`,
-and the session file stays where it was created.
+A fresh managed launch adds `--session-dir <target-cwd>/.pi/sessions/children`.
+A launch that continues an existing session (`agent_continue`, an owner-side
+restart) adds `--session-dir` naming the directory its saved file is in. Radar
+resumes that session by id, appending `--session <id>`, and the session file
+stays where it was created.
 
 ## Rationale
 
@@ -25,10 +26,14 @@ as its own children instead of accumulating a level per generation.
 setting, so one operator-level setting and one launch flag express both halves of
 the layout; no second configuration source has to agree with them.
 
-A resumed launch carries the directory too because Pi looks a session id up only
-in its session directory: without it, Pi searches the operator's default
-directory and the child exits with `No session found`. Radar records the session
-id, not its path, so the directory is what makes the id resolve.
+A resumed launch carries a directory because Pi looks a session id up only in its
+session directory: without it, Pi searches the operator's default directory and
+the child exits with `No session found`. Radar records the session id, not its
+path, so the directory is what makes the id resolve. It is the saved file's own
+directory rather than the target cwd's `children/` directory, so a session stored
+anywhere else, such as one created before this layout, still resolves. Herdsman
+refuses a continue or restart whose saved file is missing or empty before asking
+Radar for anything.
 
 A resumed session keeps its exact path because the ownership record, not the
 directory, is what authorizes continuation. Rehoming a continued session would

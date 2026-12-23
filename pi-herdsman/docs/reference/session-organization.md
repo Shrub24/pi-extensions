@@ -25,10 +25,11 @@ Native listing is flat, so the operator picker's current-folder scope reads
 `<cwd>/.pi/sessions/*.jsonl` and never shows the `children/` subdirectory.
 Resuming a child by its exact path re-homes Pi to that file's own directory for
 later `/new` and picker scopes, so resume a child only when that is intended.
-Nothing is moved: a continued or restarted child is launched with the same
-`--session-dir`, and Radar resumes it by id with `--session <id>`, which Pi
-looks up only in that directory. Historical session files are not migrated,
-renamed or deleted, and no global registry replaces the picker yet: a session stored under a local
+Nothing is moved: a continued or restarted child is launched with
+`--session-dir` naming the directory its saved file is in, and Radar resumes it
+by id with `--session <id>`, which Pi looks up only in that directory.
+Historical session files are not migrated, renamed or deleted, and no global
+registry replaces the picker yet: a session stored under a local
 `.pi/sessions/children/` directory is outside the default global discovery scan
 until that registry work lands.
 

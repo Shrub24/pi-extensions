@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { createRadarClient } from "pi-radar/client";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { beforeEach, mock, test } from "node:test";
 import { Value } from "typebox/value";
@@ -2520,8 +2520,8 @@ test("session continuation starts a new agent generation with current prompt con
     );
     assert.equal(
       launched[0].args[launched[0].args.indexOf("--session-dir") + 1],
-      resolve(session.cwd, ".pi", "sessions", "children"),
-      "a resumed session is looked up in the managed session directory",
+      dirname(realFs.realpathSync(session.path)),
+      "a resumed session is looked up in the directory its file is in",
     );
     for (const path of promptLaunchPaths(launched[0].args))
       assert.equal(realFs.existsSync(path), false, `prompt leaked: ${path}`);
@@ -2742,7 +2742,7 @@ test("a local child session is continued by its exact path without rehoming", as
     );
     assert.equal(
       launched[0]!.args[launched[0]!.args.indexOf("--session-dir") + 1],
-      resolve(session.cwd, ".pi", "sessions", "children"),
+      dirname(expected),
       "the saved session is looked up where it is stored",
     );
     assert.equal(result.details.session_id, session.id);
