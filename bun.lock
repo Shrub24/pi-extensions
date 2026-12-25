@@ -55,7 +55,7 @@
       "name": "pi-herdsman",
       "version": "0.18.0",
       "dependencies": {
-        "pi-radar": "0.17.0",
+        "pi-radar": "0.18.0",
       },
       "devDependencies": {
         "@earendil-works/pi-ai": "1.2.0",
@@ -550,7 +550,7 @@
 
     "pi-output-policy": ["pi-output-policy@workspace:pi-output-policy"],
 
-    "pi-radar": ["pi-radar@0.17.0", "", {}, "sha512-UBHazZ7emLCfzcIV/D3KlI3Jp4wV7mCzB+xjDGkNWChl+5JsReF/AA/m6dDN5fHB6G82C1LeoQvo5zEOjYQY6g=="],
+    "pi-radar": ["pi-radar@0.18.0", "", {}, "sha512-be5Yi6LCMK5e1ay3u5uQfwL/NgfHQsV5sXNP7mXmlrruzEW/xHqKf5FL+u3Us0J5jb5eVT04GppXbaUliBZRJg=="],
 
     "pi-reqcap": ["pi-reqcap@workspace:pi-reqcap"],
 
